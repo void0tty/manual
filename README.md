@@ -4,7 +4,7 @@
 `manual` shows real examples, explains every part of a command, and fills a command in with you.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/__REPO__/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/void0tty/manual/main/install.sh | sh
 ```
 
 Works on macOS, Linux (Ubuntu, Debian, Kali, Fedora, Arch…), WSL and BSD, in any terminal.

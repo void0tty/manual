@@ -1,10 +1,10 @@
 #!/bin/sh
 # manual installer — macOS, Linux (Ubuntu, Debian, Kali, Fedora, Arch…), WSL, BSD
-#   curl -fsSL https://raw.githubusercontent.com/__REPO__/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/void0tty/manual/main/install.sh | sh
 # uninstall:  rm ~/.local/bin/manual && rm -rf ~/.local/share/manual ~/.cache/manual
 set -eu
 
-REPO=${MANUAL_REPO:-__REPO__}
+REPO=${MANUAL_REPO:-void0tty/manual}
 BIN=${MANUAL_BIN:-$HOME/.local/bin}
 URL=${MANUAL_URL:-https://raw.githubusercontent.com/$REPO/main/manual}
 
