@@ -95,6 +95,23 @@ In the box: **Enter** opens · **Ctrl+Y** copies · **Esc** goes back.
 explanations. The search box uses `fzf` 0.65+: if yours is missing or older, `manual` downloads its
 own copy into `~/.local/share/manual/bin`.
 
+## Any terminal, any theme
+
+`manual` looks the same everywhere and picks its colours to fit the terminal it runs in:
+
+- **Dark or light background**: it asks the terminal for its background colour and switches to a
+  dark-on-light palette on light themes, so nothing turns invisible.
+- **24-bit, 256 or 16 colours**: modern terminals get the exact palette; older ones (macOS Terminal,
+  PuTTY, tmux/screen, the Linux console) get the nearest colours they can show.
+- **No colour** when the output goes into a file or a pipe, or when `NO_COLOR` is set.
+
+To choose yourself, put one of these in your shell's rc file:
+
+```
+export MANUAL_THEME=light        # or dark
+export MANUAL_COLORS=256         # or truecolor, 16, none
+```
+
 ## Uninstall
 
 ```

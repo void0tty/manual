@@ -10,10 +10,13 @@
 #
 # in the box: enter opens · ctrl-y copies · esc goes back
 #
+# colours fit any terminal: 24-bit, 256 or 16 colours, dark or light background, detected.
+#   MANUAL_THEME=dark|light   MANUAL_COLORS=truecolor|256|16|none   NO_COLOR=1
+#
 # offline (downloaded once, ~25 MB): 7,500+ tldr pages and the Kali/Debian package index (72,000+).
 # online, cached 7 days: Homebrew, cheat.sh, Arch/Debian man pages. local: your man pages.
 # needs: bash, curl, unzip, gzip, awk, tar, man (fzf is fetched if missing).   tldr pages: CC BY 4.0
-VERSION=1.3.1
+VERSION=1.4.0
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -28,10 +31,85 @@ for p in "$HOMEBREW_PREFIX" /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew;
   [ -n "$p" ] && [ -x "$p/bin/brew" ] && { HB=$p; break; }
 done
 
-if [ -z "$NO_COLOR" ]; then
-  B=$'\e[38;2;228;225;218m' F=$'\e[38;2;160;165;174m' D=$'\e[38;2;100;104;110m'
-  S=$'\e[38;2;115;147;166m' G=$'\e[38;2;127;194;138m' A=$'\e[38;2;217;180;60m'
-  R=$'\e[38;2;200;52;43m'   C=$'\e[38;2;115;166;161m' BO=$'\e[1m' U=$'\e[4m' NU=$'\e[24m' X=$'\e[0m'
+# ---------------------------------------------------------------- colours, for any terminal
+# depth: 24-bit, 256 or 16 colours, whatever the terminal can show. theme: dark or light, from the terminal's
+# own background. override with MANUAL_THEME=dark|light and MANUAL_COLORS=truecolor|256|16|none; NO_COLOR turns colour off.
+color_depth() {
+  [ -n "${NO_COLOR:-}" ] && { echo none; return; }
+  case ${MANUAL_COLORS:-} in truecolor|24bit) echo truecolor; return ;; 256|16|none) echo "$MANUAL_COLORS"; return ;; esac
+  [ "${OUT_TTY:-}" = 1 ] || { echo none; return; }                         # piped into a file or another program
+  case ${COLORTERM:-} in *truecolor*|*24bit*) echo truecolor; return ;; esac
+  case ${TERM_PROGRAM:-} in iTerm.app|WezTerm|ghostty|vscode|Hyper|Tabby|rio|WarpTerminal) echo truecolor; return ;; esac
+  case ${TERM:-} in *-direct|xterm-kitty|xterm-ghostty|alacritty*|foot*|wezterm|contour*) echo truecolor; return ;; esac
+  [ -n "${WT_SESSION:-}${KONSOLE_VERSION:-}${KITTY_WINDOW_ID:-}" ] && { echo truecolor; return; }
+  [ "${VTE_VERSION:-0}" -ge 3600 ] 2>/dev/null && { echo truecolor; return; }
+  case ${TERM:-} in dumb|'') echo none; return ;; *256*) echo 256; return ;; esac
+  echo 16
+}
+term_theme() {  # light or dark: COLORFGBG if set, else ask the terminal (OSC 11) for its background
+  case ${MANUAL_THEME:-} in dark|light) echo "$MANUAL_THEME"; return ;; esac
+  local bg=${COLORFGBG##*;} old ans r g b
+  case ${COLORFGBG:-} in *';'*) case $bg in 7|9|1[0-5]) echo light; return ;; [0-6]|8) echo dark; return ;; esac ;; esac
+  case ${TERM:-} in dumb|linux|'') echo dark; return ;; esac
+  old=$(stty -g </dev/tty 2>/dev/null) || { echo dark; return; }
+  stty -echo -icanon min 0 time 3 </dev/tty 2>/dev/null
+  printf '\e]11;?\e\\' >/dev/tty 2>/dev/null
+  ans=$(dd bs=128 count=1 </dev/tty 2>/dev/null)
+  stty "$old" </dev/tty 2>/dev/null
+  case $ans in
+    *rgb:*/*/*) ans=${ans#*rgb:}; r=${ans:0:2}; ans=${ans#*/}; g=${ans:0:2}; ans=${ans#*/}; b=${ans:0:2}
+                [ $(( 16#$r * 299 + 16#$g * 587 + 16#$b * 114 )) -gt 140000 ] && echo light || echo dark ;;
+    *) echo dark ;;
+  esac
+}
+to256() {  # hex rrggbb → nearest xterm-256 colour, in N
+  local r=$((16#${1:0:2})) g=$((16#${1:2:2})) b=$((16#${1:4:2})) ri gi bi cr cg cb av gl dc dg
+  ri=$(( r < 48 ? 0 : r < 115 ? 1 : (r - 35) / 40 )); gi=$(( g < 48 ? 0 : g < 115 ? 1 : (g - 35) / 40 )); bi=$(( b < 48 ? 0 : b < 115 ? 1 : (b - 35) / 40 ))
+  cr=$(( ri ? 55 + 40 * ri : 0 )); cg=$(( gi ? 55 + 40 * gi : 0 )); cb=$(( bi ? 55 + 40 * bi : 0 ))
+  av=$(( (r + g + b) / 3 )); gl=$(( av > 238 ? 23 : av < 8 ? 0 : (av - 3) / 10 ))
+  dc=$(( (r-cr)*(r-cr) + (g-cg)*(g-cg) + (b-cb)*(b-cb) )); dg=$(( (r-8-10*gl)*(r-8-10*gl) + (g-8-10*gl)*(g-8-10*gl) + (b-8-10*gl)*(b-8-10*gl) ))
+  if [ "$dg" -lt "$dc" ]; then N=$(( 232 + gl )); else N=$(( 16 + 36 * ri + 6 * gi + bi )); fi
+}
+setfg() {  # variable  hex  16-colour-code
+  case $DEPTH in
+    truecolor) printf -v "$1" '\e[38;2;%d;%d;%dm' $((16#${2:0:2})) $((16#${2:2:2})) $((16#${2:4:2})) ;;
+    256) to256 "$2"; printf -v "$1" '\e[38;5;%dm' "$N" ;;
+    16) printf -v "$1" '\e[%sm' "$3" ;;
+    *) printf -v "$1" '%s' '' ;;
+  esac
+}
+fzc() {  # hex  16-colour-value → an fzf colour, in Z
+  case $DEPTH in truecolor) Z="#$1" ;; 256) to256 "$1"; Z=$N ;; *) Z=$2 ;; esac
+}
+
+# decided once by the top-level manual; the search box's helpers inherit it instead of asking the terminal again
+if [ -z "${MANUAL__INNER:-}" ]; then
+  OUT_TTY=0; [ -t 1 ] && OUT_TTY=1
+  DEPTH=$(color_depth); THEME=dark
+  [ "$DEPTH" != none ] && case ${1:-} in __*) ;; *) THEME=$(term_theme) ;; esac
+  export MANUAL__INNER=1 MANUAL__DEPTH=$DEPTH MANUAL__THEME=$THEME
+else
+  DEPTH=${MANUAL__DEPTH:-truecolor} THEME=${MANUAL__THEME:-dark}
+fi
+#        text   soft   dim    value  ok     warn   attack accent select border bright
+if [ "$THEME" = light ]; then
+  PAL=(1f2328 4b535d 7d858f 0a5fb4 1a7f37 8a5a00 b3261e 177077 e6e9ee c9d1d9 000000)
+else
+  PAL=(e4e1da a0a5ae 646870 7393a6 7fc28a d9b43c c8342b 73a6a1 15171a 33373c f4f1ea)
+fi
+setfg B "${PAL[0]}" 39; setfg F "${PAL[1]}" 90; setfg D "${PAL[2]}" 90; setfg S "${PAL[3]}" 34
+setfg G "${PAL[4]}" 32; setfg A "${PAL[5]}" 33; setfg R "${PAL[6]}" 31; setfg C "${PAL[7]}" 36
+if [ "$DEPTH" = none ]; then BO='' U='' NU='' X=''; else BO=$'\e[1m' U=$'\e[4m' NU=$'\e[24m' X=$'\e[0m'; fi
+if [ "$DEPTH" = none ]; then
+  FZF_COLORS=(--no-color)
+else
+  fzc "${PAL[0]}" -1; c0=$Z; fzc "${PAL[1]}" -1; c1=$Z; fzc "${PAL[2]}" 8; c2=$Z; fzc "${PAL[4]}" 2; c4=$Z
+  fzc "${PAL[6]}" 1; c6=$Z; fzc "${PAL[8]}" -1; c8=$Z; fzc "${PAL[9]}" 8; c9=$Z; fzc "${PAL[10]}" -1; c10=$Z
+  base=$THEME; [ "$DEPTH" = 16 ] && base=16
+  FZF_COLORS=(--color="$base"
+    --color="fg:$c1,fg+:$c0:bold,bg:-1,bg+:$c8,hl:$c0:underline,hl+:$c10:underline,border:$c9,separator:$c9"
+    --color="gutter:-1,pointer:$c6,marker:$c6,prompt:$c1,info:$c2,header:$c1,query:$c0,preview-fg:-1"
+    --color="label:$c1,footer:$c4,ghost:$c2")
 fi
 
 die()  { printf '%smanual:%s %s\n' "$R" "$X" "$*" >&2; exit 1; }
@@ -688,9 +766,7 @@ use() {  # tldr command [tool] → ask for each value → copy → optionally ru
 
 FZF_LOOK=(--ansi --layout=reverse --height=100% --info=inline-right --no-scrollbar --style=full:rounded
   --pointer='▌' --marker='+' --separator='' --prompt='› '
-  --color='fg:#A0A5AE,fg+:#E4E1DA,bg:-1,bg+:#15171A,hl:#E4E1DA:underline,hl+:#F4F1EA:underline,border:#33373C,separator:#33373C'
-  --color='gutter:-1,pointer:#C8342B,marker:#C8342B,prompt:#A0A5AE,info:#646870,header:#A0A5AE,query:#E4E1DA,preview-fg:#E4E1DA'
-  --color='label:#A0A5AE,footer:#7FC28A,ghost:#646870'
+  "${FZF_COLORS[@]}"
   --delimiter=$'\t' --with-nth=1)
 
 FOOT_HOME='enter open   ctrl-y copy   esc quit'
