@@ -1,0 +1,45 @@
+# Changelog
+
+## 1.6.0
+
+- Tells you when a new version is out: one line at the bottom of the search box, with the command to run
+- `manual update` updates manual itself, then the offline data; it shows what changed
+- `manual doctor` checks every part manual needs and gives the fix for anything missing
+- A clearer `manual --help`, grouped by what you want to do
+- On narrow terminals the details move below the list, so nothing gets cut off
+
+## 1.5.0
+
+- A command finds its package: `msfconsole` → metasploit-framework, `searchsploit` → exploitdb, `7z` → 7zip (40,000+ commands)
+- Risky commands are flagged: 💀 DANGER for commands that destroy things (running one needs `i am sure`), ⚠ careful for ones that need care
+- `manual last` explains the last command you ran
+- Ctrl+S saves a command; `manual saved` shows saved and recently used commands
+- Tab completion for zsh, bash and fish
+- Homebrew: `brew install void0tty/tap/manual`
+
+## 1.4.0
+
+- Colours fit any terminal: dark or light background, 24-bit, 256 or 16 colours, detected
+- Output into a file or a pipe has no colour codes
+
+## 1.3.1
+
+- Choices like `{{tcp|udp}}` show a hint, and Enter picks the first one
+- `-v1` style flags are explained as an option with a value
+- Fewer false attack warnings on blue and white team tools
+
+## 1.3.0
+
+- Every tool of every team: the Kali/Debian package index (72,000+ packages)
+- Attack tools are marked, with a legal warning, and only run after you type `authorized`
+- Works offline from what it has
+
+## 1.1.0
+
+- Red, blue and white team categories
+- Installed or not, and the command that installs it
+- Ctrl+Y copies; online man pages; better plain-word search; a new interface
+
+## 1.0.0
+
+- One search box for every command-line tool

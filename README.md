@@ -117,32 +117,50 @@ working from what it has and retries the online sources when you're back.
 | `manual last` | explain the last command you ran |
 | `manual saved` | your saved commands, and the ones you used lately |
 | `manual completion zsh\|bash\|fish` | print the tab-completion script |
-| `manual update` | refresh the offline data |
+| `manual update` | the newest manual, and fresh offline data |
+| `manual doctor` | check every part, with the fix for anything missing |
+| `manual --help` | all of the above |
 
 In the box: **Enter** opens · **Ctrl+Y** copies · **Ctrl+S** saves · **Esc** goes back.
+
+## Staying up to date
+
+When a new version is out, a line at the bottom of the search box says so, with the command to run:
+
+```
+↑ 1.7.0 available · run: manual update
+```
+
+`manual update` replaces manual with the newest version, shows what changed, and refreshes the
+offline data. With Homebrew the line says `brew upgrade manual` instead. manual looks for a new
+version at most once a day, in the background, so it never slows anything down. Every change is in
+[CHANGELOG.md](CHANGELOG.md).
+
+## Settings
+
+Put these in your `~/.zshrc` or `~/.bashrc`. You rarely need them: manual detects what fits.
+
+| | |
+|---|---|
+| `MANUAL_THEME=dark` or `light` | colours for your terminal's background |
+| `MANUAL_COLORS=truecolor`, `256`, `16` or `none` | how many colours to use |
+| `MANUAL_NO_UPDATE_CHECK=1` | never look for a new version |
+| `NO_COLOR=1` | no colours at all |
+
+If something does not work, `manual doctor` shows which part is missing and how to fix it.
+
+## Any terminal, any theme
+
+`manual` picks its colours to fit the terminal it runs in. On a light background it switches to a
+dark-on-light palette, so nothing turns invisible. Modern terminals get the exact palette; older
+ones (macOS Terminal, PuTTY, tmux/screen, the Linux console) get the nearest colours they can show.
+Output into a file or a pipe has no colour codes. On a narrow terminal the details move below the list.
 
 ## Requirements
 
 `bash`, `curl`, `unzip`, `gzip`, `awk`, `tar` (already on almost every system). `man` is needed for
 explanations. The search box uses `fzf` 0.65+: if yours is missing or older, `manual` downloads its
 own copy into `~/.local/share/manual/bin`.
-
-## Any terminal, any theme
-
-`manual` looks the same everywhere and picks its colours to fit the terminal it runs in:
-
-- **Dark or light background**: it asks the terminal for its background colour and switches to a
-  dark-on-light palette on light themes, so nothing turns invisible.
-- **24-bit, 256 or 16 colours**: modern terminals get the exact palette; older ones (macOS Terminal,
-  PuTTY, tmux/screen, the Linux console) get the nearest colours they can show.
-- **No colour** when the output goes into a file or a pipe, or when `NO_COLOR` is set.
-
-To choose yourself, put one of these in your shell's rc file:
-
-```
-export MANUAL_THEME=light        # or dark
-export MANUAL_COLORS=256         # or truecolor, 16, none
-```
 
 ## Uninstall
 

@@ -46,6 +46,18 @@ jobs:
         run: |
           ./manual __save X 'du -sh * | sort -h' | grep -q saved
           ./manual saved | grep -q 'du -sh'
+      - name: help and doctor
+        run: |
+          ./manual --help | grep -q "UNDERSTAND A COMMAND"
+          ./manual doctor | grep -q "offline data"
+      - name: update notice and self-update
+        run: |
+          sed 's/^VERSION=.*/VERSION=99.0.0/' manual > "$RUNNER_TEMP/newer"
+          mkdir -p "$RUNNER_TEMP/bin" && cp manual "$RUNNER_TEMP/bin/manual"
+          mkdir -p ~/.cache/manual && echo 99.0.0 > ~/.cache/manual/latest
+          "$RUNNER_TEMP/bin/manual" --version | grep -q "99.0.0 is out"
+          MANUAL_LATEST_URL="file://$RUNNER_TEMP/newer" MANUAL_CHANGES_URL="file://$PWD/CHANGELOG.md" "$RUNNER_TEMP/bin/manual" update
+          "$RUNNER_TEMP/bin/manual" --version | grep -q "^manual 99.0.0"
       - name: completion scripts
         run: |
           ./manual completion bash > "$RUNNER_TEMP/c.bash" && bash -n "$RUNNER_TEMP/c.bash"

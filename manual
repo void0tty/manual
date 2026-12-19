@@ -1,25 +1,8 @@
 #!/usr/bin/env bash
 # manual — one search box for every command-line tool.
-#
-#   manual                     search box: a tool name, or a question in plain words
-#   manual <tool> [sub]        a tool's page        (manual tar, manual git commit)
-#   manual explain <command>   what every part of a command does
-#   manual how <question>      search box opened with a question (manual how compress a folder)
-#   manual last                explain the last command you ran in this shell
-#   manual saved               your saved commands (ctrl-s saves one) and the ones you used lately
-#   manual completion <shell>  tab completion for zsh, bash or fish
-#   manual update              refresh the offline data
-#   manual --version
-#
-# in the box: enter opens · ctrl-y copies · ctrl-s saves · esc goes back
-#
-# colours fit any terminal: 24-bit, 256 or 16 colours, dark or light background, detected.
-#   MANUAL_THEME=dark|light   MANUAL_COLORS=truecolor|256|16|none   NO_COLOR=1
-#
-# offline (downloaded once, ~25 MB): 7,500+ tldr pages and the Kali/Debian package index (72,000+).
-# online, cached 7 days: Homebrew, cheat.sh, Arch/Debian man pages. local: your man pages.
-# needs: bash, curl, unzip, gzip, awk, tar, man (fzf is fetched if missing).   tldr pages: CC BY 4.0
-VERSION=1.5.0
+# run  manual --help  for everything it does.   https://github.com/void0tty/manual   MIT
+# tldr pages: CC BY 4.0
+VERSION=1.6.0
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -30,6 +13,8 @@ case $(uname -s) in Darwin) PLAT=osx ;; FreeBSD) PLAT=freebsd ;; OpenBSD) PLAT=o
 PAGES=$DATA/pages
 ZIP_URL=https://github.com/tldr-pages/tldr/releases/latest/download/tldr-pages.en.zip
 PKG_URL=${MANUAL_PKG_URL:-https://http.kali.org/kali/dists/kali-rolling/main/binary-amd64/Packages.gz}
+LATEST_URL=${MANUAL_LATEST_URL:-https://raw.githubusercontent.com/void0tty/manual/main/manual}   # newest version
+CHANGES_URL=${MANUAL_CHANGES_URL:-https://raw.githubusercontent.com/void0tty/manual/main/CHANGELOG.md}
 CMD_URL=${MANUAL_CMD_URL:-https://raw.githubusercontent.com/void0tty/manual/main/data/commands.tsv.gz}   # command → package
 for p in "$HOMEBREW_PREFIX" /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew; do
   [ -n "$p" ] && [ -x "$p/bin/brew" ] && { HB=$p; break; }
@@ -121,6 +106,85 @@ die()  { printf '%smanual:%s %s\n' "$R" "$X" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------- data
+# ---------------------------------------------------------------- staying up to date
+real_self() {  # this script's real file, through any symlinks
+  local f=$SELF l
+  while [ -L "$f" ]; do l=$(readlink "$f"); case $l in /*) f=$l ;; *) f=$(dirname "$f")/$l ;; esac; done
+  printf '%s' "$f"
+}
+install_kind() {  # brew, git (a checkout of the repo) or script (the one-line installer)
+  local f; f=$(real_self)
+  case $f in */Cellar/manual/*) echo brew; return ;; esac
+  if git -C "$(dirname "$f")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo git; else echo script; fi
+}
+update_cmd() {  # the command that updates this copy
+  case $(install_kind) in
+    brew) echo "brew upgrade manual" ;;
+    git)  echo "git -C $(dirname "$(real_self)" | sed "s|^$HOME|~|") pull" ;;
+    *)    echo "manual update" ;;
+  esac
+}
+newer() {  # a b → true when version a is newer than b
+  awk -v a="$1" -v b="$2" 'BEGIN { na = split(a, x, "."); nb = split(b, y, "."); n = na > nb ? na : nb
+    for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'
+}
+check_latest() {  # once a day, in the background: the newest version number → $CACHE/latest. never slows anything down
+  [ -n "${MANUAL_NO_UPDATE_CHECK:-}${CI:-}" ] && return 0
+  local f=$CACHE/latest
+  [ -e "$f" ] && [ -z "$(find "$f" -mmin +1440 2>/dev/null)" ] && return 0
+  touch "$f"
+  ( v=$(curl -fsSL --max-time 8 -r 0-4095 -A curl/8 "$LATEST_URL" 2>/dev/null | sed -n 's/^VERSION=\([0-9][0-9.]*\)$/\1/p' | head -1)
+    [ -n "$v" ] && printf '%s\n' "$v" > "$f.tmp" && mv "$f.tmp" "$f" ) >/dev/null 2>&1 &
+}
+latest() {  # the newest version seen, when it is newer than this one
+  local v; v=$(head -1 "$CACHE/latest" 2>/dev/null)
+  [ -n "$v" ] && newer "$v" "$VERSION" && printf '%s' "$v"
+}
+update_notice() {  # one short line for the bottom of the search box, or nothing
+  local v; v=$(latest) || return 0
+  printf '%s↑ %s available%s %s·%s run: %s%s%s' "$A" "$v" "$X" "$D" "$X" "$B" "$(update_cmd)" "$X"
+}
+
+self_update() {  # replace this script with the newest one (one-line installs only)
+  local kind f tmp v; kind=$(install_kind); f=$(real_self)
+  printf '%s  checking for a newer manual…%s\n' "$F" "$X" >&2
+  tmp=$(mktemp "${TMPDIR:-/tmp}/manual.XXXXXX") || return 0
+  if ! curl -fsSL --max-time 60 -A curl/8 "$LATEST_URL" -o "$tmp" 2>/dev/null; then
+    printf '%s  (could not reach github — kept manual %s)%s\n' "$D" "$VERSION" "$X" >&2; rm -f "$tmp"; return 0
+  fi
+  v=$(sed -n 's/^VERSION=\([0-9][0-9.]*\)$/\1/p' "$tmp" | head -1)
+  printf '%s\n' "${v:-$VERSION}" > "$CACHE/latest"
+  if [ -z "$v" ] || ! newer "$v" "$VERSION"; then
+    printf '%s  manual %s is the newest%s\n' "$G" "$VERSION" "$X" >&2; rm -f "$tmp"; return 0
+  fi
+  case $kind in
+    brew) printf '%s  manual %s is out — installed with Homebrew, so run:  %sbrew upgrade manual%s\n' "$A" "$v" "$B" "$X" >&2; rm -f "$tmp"; return 0 ;;
+    git)  printf '%s  manual %s is out — this is a git checkout, so run:  %s%s%s\n' "$A" "$v" "$B" "$(update_cmd)" "$X" >&2; rm -f "$tmp"; return 0 ;;
+  esac
+  if ! grep -q bash <<< "$(head -1 "$tmp")" || ! bash -n "$tmp" 2>/dev/null; then
+    printf '%s  the download was not a working script — kept manual %s%s\n' "$R" "$VERSION" "$X" >&2; rm -f "$tmp"; return 0
+  fi
+  if [ ! -w "$f" ] || [ ! -w "$(dirname "$f")" ]; then
+    printf '%s  cannot write %s — run the installer again to update%s\n' "$R" "$f" "$X" >&2; rm -f "$tmp"; return 0
+  fi
+  cat "$tmp" > "$f.new" && chmod 755 "$f.new" && mv "$f.new" "$f" && rm -f "$tmp" || { rm -f "$tmp" "$f.new"; die "could not replace $f"; }
+  [ -f "$DATA/completion.zsh" ] && { printf '(( $+functions[compdef] )) || { autoload -Uz compinit && compinit -i; }\n'; "$f" completion zsh; } > "$DATA/completion.zsh"
+  [ -f "$DATA/completion.bash" ] && "$f" completion bash > "$DATA/completion.bash"
+  [ -f "$HOME/.config/fish/completions/manual.fish" ] && "$f" completion fish > "$HOME/.config/fish/completions/manual.fish"
+  printf '%s  ✓ updated manual %s → %s%s\n' "$G" "$VERSION" "$v" "$X" >&2
+  whats_new "$VERSION" "$v"
+  exec "$f" __update-data                        # the new version refreshes the data
+}
+whats_new() {  # old new → every change between the two versions, from CHANGELOG.md
+  local log; log=$(curl -fsSL --max-time 8 -A curl/8 "$CHANGES_URL" 2>/dev/null) || return 0
+  printf '%s\n' "$log" | awk -v old="$1" -v new="$2" -v B="$BO$B" -v F="$F" -v X="$X" '
+    function newer(a, b,   x, y, n, i) { n = split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= n || i <= length(y); i++) { if (x[i] + 0 > y[i] + 0) return 1; if (x[i] + 0 < y[i] + 0) return 0 } return 0 }
+    /^## / { v = $2; on = newer(v, old) && !newer(v, new); if (on) { printf "\n  %swhat is new in %s%s\n", B, v, X }; next }
+    on && /^- / { l = substr($0, 3); gsub(/`/, "", l); printf "  %s· %s%s\n", F, l, X }' >&2
+  printf '\n' >&2
+}
+
 update() {
   have unzip || die "needs unzip"
   local tmp; tmp=$(mktemp -d "${TMPDIR:-/tmp}/manual.XXXXXX") || die "no temp dir"
@@ -983,8 +1047,13 @@ FZF_LOOK=(--ansi --layout=reverse --height=100% --info=inline-right --no-scrollb
   "${FZF_COLORS[@]}"
   --delimiter=$'\t' --with-nth=1)
 
-FOOT_HOME='enter open   ctrl-y copy   ctrl-s save   esc quit'
-FOOT_PAGE='enter use this   ctrl-y copy   ctrl-s save   esc back'
+FOOT_HOME='enter open  ctrl-y copy  ctrl-s save  esc quit'
+FOOT_PAGE='enter use  ctrl-y copy  ctrl-s save  esc back'
+foot() {  # a newer version, if any, goes on a second footer line
+  local n; check_latest; n=$(update_notice)
+  [ -n "$n" ] || return 0
+  FOOT_HOME="$FOOT_HOME"$'\n'"$n"; FOOT_PAGE="$FOOT_PAGE"$'\n'"$n"
+}
 
 tool_page() {  # interactive page for one tool; returns when the user presses Esc
   local t=$1 info d h hdr sel ic
@@ -1041,14 +1110,14 @@ cat_page() {  # one category: its tools, enter opens a tool
     sel=$("$FZF" "${FZF_LOOK[@]}" --input-label=" $label " --list-label=' ● installed   ○ not installed ' \
             --preview-label=' details ' --ghost='filter…' --footer="$FOOT_HOME" \
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="focus:change-footer($FOOT_HOME)" \
-            --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,55%,wrap' < "$CACHE/cat.rows") || return 0
+            --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,50%,wrap,<56(down,45%,wrap)' < "$CACHE/cat.rows") || return 0
     tool_page "$(printf '%s' "$sel" | cut -f3)"
     cat_tools "$key" > "$CACHE/cat.rows"
   done
 }
 
 home() {  # the search box
-  ensure; pick_fzf; locals
+  ensure; pick_fzf; locals; foot
   local q=$* out k sel
   while true; do
     out=$("$FZF" "${FZF_LOOK[@]}" --disabled --print-query --query="$q" \
@@ -1058,7 +1127,7 @@ home() {  # the search box
             --bind="change:first+reload:sleep 0.05; '$SELF' __search {q}" \
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})" \
             --bind="focus:change-footer($FOOT_HOME)" \
-            --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,55%,wrap')
+            --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,50%,wrap,<56(down,45%,wrap)')
     [ $? = 130 ] && exit 0
     q=$(printf '%s\n' "$out" | head -1); sel=$(printf '%s\n' "$out" | sed -n 2p)
     [ -z "$sel" ] && { [ -z "$q" ] && exit 0; tool_page "$q"; continue; }
@@ -1086,6 +1155,100 @@ print_page() {  # non-interactive page (for pipes)
   done
 }
 
+# ---------------------------------------------------------------- help and doctor
+help() {
+  local h="$D" c="$B" e="$X"
+  cat <<EOF
+
+  ${BO}${B}manual${X} ${F}$VERSION — one search box for every command-line tool${X}
+
+  ${h}START${e}
+    ${c}manual${e}                          the search box: type a tool, or a question in plain words
+    ${c}manual tar${e}                      a tool's page: examples to fill in, every option, how to install it
+    ${c}manual how compress a folder${e}    the search box, opened with a question
+
+  ${h}UNDERSTAND A COMMAND${e}
+    ${c}manual explain tar -xzf a.tgz${e}   what every part does, and a warning when it is risky
+    ${c}manual last${e}                     the same, for the last command you ran
+
+  ${h}YOUR COMMANDS${e}
+    ${c}manual saved${e}                    what you saved (ctrl-s) and what you used lately
+
+  ${h}IN THE SEARCH BOX${e}
+    ${c}enter${e} open or use    ${c}ctrl-y${e} copy    ${c}ctrl-s${e} save    ${c}ctrl-d${e} delete (in saved)    ${c}esc${e} back
+
+  ${h}KEEP IT WORKING${e}
+    ${c}manual update${e}                   the newest manual, and fresh offline data
+    ${c}manual doctor${e}                   check every part, with the fix for anything missing
+    ${c}manual completion zsh${e}           tab completion (also bash, fish)
+
+  ${h}SETTINGS${e}  ${F}put them in ~/.zshrc or ~/.bashrc${X}
+    ${c}MANUAL_THEME${e}=light              dark or light, to match your terminal ${F}(detected)${X}
+    ${c}MANUAL_COLORS${e}=256               truecolor, 256, 16 or none ${F}(detected)${X}
+    ${c}MANUAL_NO_UPDATE_CHECK${e}=1        never look for a new version
+    ${c}NO_COLOR${e}=1                      no colours at all
+
+  ${h}FILES${e}
+    ${c}$(printf '%-31s' "$(printf '%s' "$DATA" | sed "s|^$HOME|~|")")${e} offline data, saved commands, history
+    ${c}$(printf '%-31s' "$(printf '%s' "$CACHE" | sed "s|^$HOME|~|")")${e} online lookups, kept 7 days
+
+  ${F}https://github.com/void0tty/manual${X}
+
+EOF
+}
+
+lines() {  # file → its line count, with thousands separators (72454 → 72,454)
+  local n=0; [ -s "$1" ] && n=$(wc -l < "$1" | tr -d ' ')
+  printf '%s' "$n" | awk '{ s = $0; while (s ~ /[0-9]{4}/) sub(/[0-9]{3}($|,)/, ",&", s); sub(/,,/, ",", s); gsub(/,,/, ",", s); print s }'
+}
+doctor() {  # every part manual needs, each with its fix
+  local ok="${G}✓${X}" warn="${A}!${X}" bad="${R}✗${X}" v n kind fz clipt sh age d
+  row() { printf '  %b  %s%-13s%s %s\n' "$1" "$B" "$2" "$X" "$3"; }
+  fix() { printf '                    %s→ %s%s\n' "$D" "$1" "$X"; }
+  printf '\n  %smanual doctor%s\n\n' "$BO$B" "$X"
+  kind=$(install_kind)
+  case $kind in brew) d="Homebrew" ;; git) d="git checkout" ;; *) d="$(real_self | sed "s|^$HOME|~|")" ;; esac
+  if v=$(latest); then row "$warn" manual "$VERSION · $v is out ($d)"; fix "$(update_cmd)"
+  else row "$ok" manual "$VERSION ($d)"; fi
+  v=${BASH_VERSION%%(*}; row "$ok" bash "$v"
+  if [ -x "$DATA/bin/fzf" ]; then row "$ok" fzf "$("$DATA/bin/fzf" --version | cut -d' ' -f1) (manual's own copy)"
+  elif have fzf; then
+    fz=$(fzf --version 2>/dev/null | cut -d' ' -f1)
+    if [ "$(printf '%s' "$fz" | awk '{ split($1, a, "."); print a[1] * 1000 + a[2] }')" -ge 65 ]; then row "$ok" fzf "$fz"
+    else row "$warn" fzf "$fz is too old; manual downloads its own copy when you open the search box"; fi
+  else row "$warn" fzf "not installed; manual downloads its own copy when you open the search box"; fi
+  if have man; then row "$ok" man "found"; else row "$bad" man "missing: explain cannot read options"; fix "$(install_cmd man-db || echo 'install man')"; fi
+  clipt=""; for n in pbcopy wl-copy xclip xsel; do have "$n" && { clipt=$n; break; }; done
+  if [ -n "$clipt" ]; then row "$ok" clipboard "$clipt"; else row "$warn" clipboard "none found: ctrl-y cannot copy"; fix "install wl-clipboard (Wayland) or xclip (X11)"; fi
+  if [ -s "$DATA/tools.tsv" ]; then
+    age=$(( ( $(date +%s) - $(date -r "$DATA/tools.tsv" +%s 2>/dev/null || stat -c %Y "$DATA/tools.tsv") ) / 86400 ))
+    local when="$age days old"; [ "$age" = 0 ] && when="updated today"; [ "$age" = 1 ] && when="1 day old"
+    d="$(lines "$DATA/tools.tsv") pages · $(lines "$DATA/pkgs.tsv") packages · $(lines "$DATA/commands.tsv") commands · $when"
+    if [ "$age" -gt 30 ] || [ ! -s "$DATA/commands.tsv" ]; then row "$warn" "offline data" "$d"; fix "manual update"
+    else row "$ok" "offline data" "$d"; fi
+  else row "$bad" "offline data" "not downloaded yet"; fix "manual update"; fi
+  row "$ok" colours "$DEPTH · $THEME background"
+  sh=${SHELL##*/}; d=""
+  case $sh in
+    zsh)  grep -qs 'manual completion\|manual/completion' "${ZDOTDIR:-$HOME}/.zshrc" && d=1; [ -n "$HB" ] && [ -e "$HB/share/zsh/site-functions/_manual" ] && d=1 ;;
+    bash) grep -qs 'manual completion\|manual/completion' "$HOME/.bashrc" && d=1; [ -n "$HB" ] && [ -e "$HB/etc/bash_completion.d/manual" ] && d=1 ;;
+    fish) [ -e "$HOME/.config/fish/completions/manual.fish" ] && d=1 ;;
+  esac
+  if [ -n "$d" ]; then row "$ok" completion "$sh"
+  else row "$warn" completion "not set up for $sh"
+    case $sh in
+      zsh)  fix "echo 'source <(manual completion zsh)' >> ~/.zshrc" ;;
+      bash) fix "manual completion bash > ~/.local/share/manual/completion.bash && echo 'source ~/.local/share/manual/completion.bash' >> ~/.bashrc" ;;
+      fish) fix "manual completion fish > ~/.config/fish/completions/manual.fish" ;;
+      *)    fix "manual completion zsh|bash|fish" ;;
+    esac
+  fi
+  if curl -fsI --max-time 6 https://raw.githubusercontent.com >/dev/null 2>&1 || curl -sI --max-time 6 https://github.com >/dev/null 2>&1; then
+    row "$ok" internet "github reachable (cheat.sh, man pages and updates work)"
+  else row "$warn" internet "offline: search, pages and explain still work from the offline data"; fi
+  printf '\n'
+}
+
 # ---------------------------------------------------------------- main
 case $1 in
   __search)  shift; search "$*" ;;
@@ -1098,14 +1261,16 @@ case $1 in
   last)      last_page ;;
   saved|history) saved_page ;;
   completion) shift; completion "$@" ;;
-  update)    update ;;
+  update)    [ "${2:-}" = --data ] || self_update; update ;;
+  __update-data) update ;;
+  doctor)    doctor ;;
   explain|-e) shift; ensure; [ $# -gt 0 ] || die "usage: manual explain <command>"; printf '\n'; explain "$*"; printf '\n' ;;
   how|-q)    shift; home "$*" ;;
-  -h|--help|help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" ;;
-  -v|--version) echo "manual $VERSION" ;;
+  -h|--help|help) help ;;
+  -v|--version) v=$(latest) && echo "manual $VERSION  ($v is out — update: $(update_cmd))" || echo "manual $VERSION" ;;
   "")        home ;;
   *)         ensure; t=$*; t=${t// /-}
              lt=$(printf '%s' "$t" | tr 'A-Z' 'a-z')     # TAR → tar, when only the lowercase one is known
              [ "$lt" != "$t" ] && [ -z "$(about "$t")" ] && [ -n "$(about "$lt")" ] && t=$lt
-             if [ -t 1 ]; then pick_fzf; locals; tool_page "$t"; else print_page "$t"; fi ;;
+             if [ -t 1 ]; then pick_fzf; locals; foot; tool_page "$t"; else print_page "$t"; fi ;;
 esac

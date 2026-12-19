@@ -51,7 +51,7 @@ case ":$PATH:" in
     newshell=1 ;;
 esac
 
-"$BIN/manual" update || fail "could not download the pages"
+"$BIN/manual" update --data || fail "could not download the pages"
 
 # tab completion: manual ta<Tab> → tar, tail, tac      (MANUAL_NO_COMPLETION=1 skips this)
 if [ -z "${MANUAL_NO_COMPLETION:-}" ]; then
