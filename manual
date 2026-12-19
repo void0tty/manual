@@ -13,7 +13,7 @@
 # offline (downloaded once, ~25 MB): 7,500+ tldr pages and the Kali/Debian package index (72,000+).
 # online, cached 7 days: Homebrew, cheat.sh, Arch/Debian man pages. local: your man pages.
 # needs: bash, curl, unzip, gzip, awk, tar, man (fzf is fetched if missing).   tldr pages: CC BY 4.0
-VERSION=1.3.0
+VERSION=1.3.1
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -333,6 +333,11 @@ explain() {  # command line → what each part does
     case $tok in
       -*)
         doc=""; [ -n "$man" ] && doc=$(flagdoc "${tok%%=*}" "$man")
+        if [ -z "$doc" ] && [[ $tok =~ ^-([a-zA-Z])([0-9]+)$ ]] && [ -n "$man" ]; then  # -v1, -T4 → option -v with value 1
+          doc=$(flagdoc "-${BASH_REMATCH[1]}" "$man")
+          printf "  ${B}%-24s${X} ${F}%s${X}\n" "$tok" "${doc:+${D}value ${BASH_REMATCH[2]} for -${BASH_REMATCH[1]}: ${F}}${doc:-${D}option (no man page entry found)}"
+          continue
+        fi
         if [ -z "$doc" ] && [[ $tok =~ ^-[a-zA-Z0-9]{2,}$ ]] && [ -n "$man" ]; then   # -xzvf → -x -z -v -f
           printf "  ${B}%-24s${X} ${D}%s${X}\n" "$tok" "short options joined together:"
           local j ch
@@ -409,7 +414,10 @@ WARN="⚠ attack tool — only use it on systems you own or have written permiss
 OFFENSIVE='exploit|payload|shellcode|metasploit|brute.?forc|bruteforc| crack|cracker|wordlist|pentest|penetration test|vulnerab|backdoor|rootkit |keylog|poison|spoof|mitm|man-in-the-middle|sql injection|sqli |[^a-z]xss[^a-z]|phish|post-exploit|privilege escalat|lateral move|credential|reverse shell|deauth|wifi crack|hash cracker|offensive|red team|c2 framework|command and control'
 is_red() {  # attack tool? curated red list, or its description gives it away
   local t=$1 h
-  cats | awk -F'|' -v t="$t" '$1 ~ /^red-/ { n = split($4, a, " "); for (i = 1; i <= n; i++) if (a[i] == t) f = 1 } END { exit !f }' && return 0
+  case $(cats | awk -F'|' -v t="$t" '{ n = split($4, a, " "); for (i = 1; i <= n; i++) if (a[i] == t) { if ($1 ~ /^red-/) r = 1; else if ($1 ~ /^(blue|white)-/) s = 1 } }
+      END { print (r ? "red" : s ? "safe" : "") }') in
+    red) return 0 ;; safe) return 1 ;;   # curated blue/white team tools are defensive, whatever their description says
+  esac
   h=$(printf '%s %s' "$t" "$(about "$t")" | tr 'A-Z' 'a-z')
   [[ $h =~ $OFFENSIVE ]]
 }
@@ -492,11 +500,13 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
     function bonus(n) { return ((n in inst) ? 30 : 0) + ((n in popular) ? 35 : 0) + boost[n] }
     function redish(n, d,   h) {  # an offensive / attack tool? curated list, or the description gives it away
       if (n in red) return 1
+      if (n in safe) return 0
       h = tolower(n " " d)
       return (h ~ /(exploit|payload|shellcode|metasploit|brute.?forc|bruteforc| crack|cracker|wordlist|pentest|penetration test|vulnerab|backdoor|rootkit |keylog|poison|spoof|mitm|man-in-the-middle|sql injection|sqli |[^a-z]xss[^a-z]|phish|post-exploit|privilege escalat|lateral move|credential|reverse shell|deauth|wifi crack|hash cracker|offensive|red team|c2 framework|command and control)/)
     }
     FILENAME ~ /cats\.txt$/     { split($0, c, "|"); ck[++NC] = c[1]; cl[NC] = c[2]; cb[NC] = c[3]; ct[NC] = c[4]
                                   if (c[1] ~ /^red-/) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) red[cm[i]] = 1 }
+                                  if (c[1] ~ /^(blue|white)-/) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) safe[cm[i]] = 1 }
                                   if (nq >= 2 && score(c[2] " " c[3], "") >= 100) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) boost[cm[i]] = 80 }
                                   next }
     FILENAME ~ /local\.txt$/    { inst[$1] = 1; add($1); next }
@@ -651,9 +661,9 @@ use() {  # tldr command [tool] → ask for each value → copy → optionally ru
     ph=${BASH_REMATCH[1]}
     shown=${cmd/"{{$ph}}"/"${A}${U}${ph}${NU}${B}"}
     printf '  %s%s%s\n' "$B" "$(printf '%s' "$shown" | sed -E "s/\{\{([^}]*)\}\}/${S}\1${B}/g")" "$X"
-    printf '  %s%s%s › ' "$S" "$ph" "$X"
+    case $ph in *'|'*) printf '  %s%s%s %s(Enter = %s)%s › ' "$S" "$ph" "$X" "$D" "${ph%%|*}" "$X" ;; *) printf '  %s%s%s › ' "$S" "$ph" "$X" ;; esac
     IFS= read -e -r val </dev/tty || return 1
-    [ -z "$val" ] && val=$ph
+    [ -z "$val" ] && val=${ph%%|*}          # Enter keeps the example; for a|b|c that is the first choice
     cmd=${cmd/"{{$ph}}"/$val}
     printf '\n'
   done

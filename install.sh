@@ -9,6 +9,7 @@ BIN=${MANUAL_BIN:-$HOME/.local/bin}
 URL=${MANUAL_URL:-https://raw.githubusercontent.com/$REPO/main/manual}
 
 say()  { printf '  %s\n' "$*"; }
+short() { case $1 in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }   # /Users/x/.zshrc → ~/.zshrc
 fail() { printf '  manual: %s\n' "$*" >&2; exit 1; }
 
 missing=""
@@ -25,7 +26,7 @@ fi
 command -v man >/dev/null 2>&1 || say "tip: install 'man' too, so 'explain' can read every option"
 
 mkdir -p "$BIN"
-say "downloading manual → $BIN/manual"
+say "downloading manual → $(short "$BIN")/manual"
 curl -fsSL "$URL" -o "$BIN/manual.tmp" || fail "download failed"
 head -1 "$BIN/manual.tmp" | grep -q bash || { rm -f "$BIN/manual.tmp"; fail "download was not the script"; }
 mv "$BIN/manual.tmp" "$BIN/manual" && chmod +x "$BIN/manual"
@@ -42,7 +43,7 @@ case ":$PATH:" in
     esac
     if [ -n "${rc:-}" ] && ! grep -qs "$BIN" "$rc"; then
       printf '\n# manual\nexport PATH="%s:$PATH"\n' "$BIN" >> "$rc"
-      say "added $BIN to PATH in $rc"
+      say "added $(short "$BIN") to PATH in $(short "$rc")"
     fi
     export PATH="$BIN:$PATH"
     newshell=1 ;;
