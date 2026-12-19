@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.0
+
+- Five new categories: post-exploitation, sniffing & spoofing, social engineering, bluetooth/RFID/VoIP, reporting & notes
+- 394 hand-picked tools across 26 categories, up from 288; every one has a page
+- Every tool in Kali's own tool lists can be found by name, including the contrib and non-free ones (nikto, wpscan, bulk-extractor…)
+- Tools no package index has (kerbrute, hayabusa, volatility3, capa, floss, osquery, velociraptor…) show how to install them
+- `manual tool <name>` opens a tool whose name is also a manual command, like `last`
+- The command map reads every Kali section: 44,598 commands
+
 ## 1.6.0
 
 - Tells you when a new version is out: one line at the bottom of the search box, with the command to run

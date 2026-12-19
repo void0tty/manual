@@ -22,7 +22,7 @@ Works on macOS, Linux (Ubuntu, Debian, Kali, Fedora, Arch…), WSL and BSD, in a
 ## What it does
 
 **Every tool, any team.** The offline index has 7,500+ tldr pages (33,000 examples), every package
-in the Kali/Debian universe (72,000+), every Homebrew formula and app (~16,000), and every command
+in the Kali/Debian archive, contrib and non-free included (73,000+), every Homebrew formula and app (~16,000), and every command
 already on your machine. Each tool has a description, homepage and install command. A tool that
 isn't indexed is still looked up live (Homebrew, cheat.sh, Arch/Debian man pages).
 
@@ -72,15 +72,18 @@ subcommands (`manual explain git commit --amend`).
 Tab completes file names. `manual` explains the finished command, copies it to the clipboard, and
 asks whether to run it now.
 
-**Browse by team.**
+**Browse by team.** 26 categories, 390+ hand-picked tools:
 - **Red team:** recon & OSINT, web attacks, passwords & hashes, exploits, Windows & Active Directory,
-  wireless, shells & pivoting
+  wireless, shells & pivoting, post-exploitation, sniffing & spoofing, social engineering,
+  bluetooth, RFID & VoIP
 - **Blue team:** network monitoring, logs & detection, incident response, forensics, malware analysis
 - **White team:** audit & compliance, hardening & firewalls, vulnerability & code scanning,
-  encryption & secrets
+  encryption & secrets, reporting & notes
 - **Everyday:** files, text, system, network, development
 
-Each category shows how many of its tools you already have.
+Each category shows how many of its tools you already have. Every tool in Kali's own tool lists can be
+found by name, and well-known tools that no package index has (kerbrute, hayabusa, volatility3, capa,
+osquery…) come with their install command.
 
 **Attack tools are marked.** A red `⚠` marks red team tools and any package whose description shows
 it is an attack tool. Their pages say *only use it on systems you own or have written permission to
@@ -89,7 +92,7 @@ test*. Before `manual` runs one of their commands, you have to type `authorized`
 **See at a glance what you have.** `●` installed, `○` not installed. A missing tool shows the exact
 command that installs it (brew, apt, dnf, pacman, apk), and installing always asks first. A command
 named unlike its package still finds it: `msfconsole` → `metasploit-framework`, `searchsploit` →
-`exploitdb`, `7z` → `7zip` (40,000+ commands, mapped from the Kali/Debian archive).
+`exploitdb`, `7z` → `7zip` (44,000+ commands, mapped from the Kali/Debian archive).
 
 **Quick copy.** **Ctrl+Y** copies whatever is highlighted: an example command, or an install command.
 

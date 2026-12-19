@@ -22,7 +22,21 @@ jobs:
           shellcheck -s bash -S warning manual scripts/build-commands.sh
           shellcheck -s sh install.sh
       - name: offline data
-        run: ./manual update
+        run: ./manual update --data
+      - name: every category lists all its tools
+        run: |
+          eval "$(sed -n '/^cats() {/,/^}/p' manual)"
+          bad=0
+          while IFS='|' read -r k _ _ tools; do
+            got=" $(ONLY="$tools" ./manual __search x | cut -f3 | tr '\n' ' ') "
+            for t in $tools; do case $got in *" $t "*) ;; *) echo "::error::$k does not list $t"; bad=1 ;; esac; done
+          done < <(cats)
+          exit $bad
+      - name: tools no package index has
+        run: |
+          ./manual tool kerbrute | grep -q "go install github.com/ropnop/kerbrute"
+          ./manual tool hayabusa | grep -q "releases"
+          ./manual tool last | grep -qi "log"
       - name: basics
         run: |
           ./manual --version

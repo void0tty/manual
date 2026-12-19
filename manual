@@ -2,7 +2,7 @@
 # manual — one search box for every command-line tool.
 # run  manual --help  for everything it does.   https://github.com/void0tty/manual   MIT
 # tldr pages: CC BY 4.0
-VERSION=1.6.0
+VERSION=1.7.0
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -217,12 +217,21 @@ pkg_index() {
     printf '%s  (skipped the package index — offline; tldr + brew still work)%s\n' "$D" "$X" >&2
     rm -f "$tmp"; return 0
   fi
-  # all packages → pkgs.tsv (for info/install) ; the non-library ones → pkgs.search.tsv (for the search box)
-  gzip -cd "$tmp" 2>/dev/null | awk -F': ' '
+  local c                                  # contrib and non-free hold tools too: nikto, wpscan, bulk-extractor, unrar…
+  if [ -z "${MANUAL_PKG_URL:-}" ]; then
+    local m=/main/ r
+    for c in contrib non-free; do r=/$c/; curl -fsSL --max-time 60 -A curl/8 "${PKG_URL/$m/$r}" -o "$tmp.$c" 2>/dev/null || rm -f "$tmp.$c"; done
+  fi
+  # all packages → pkgs.tsv (for info/install) ; the ones that are programs → pkgs.search.tsv (for the search box)
+  { gzip -cd "$tmp"; for c in contrib non-free; do [ -s "$tmp.$c" ] && gzip -cd "$tmp.$c"; done; } 2>/dev/null | awk -F': ' '
     function flush() {
       if (pkg != "") {
         print pkg "\t" sec "\t" desc "\t" home > ALL
-        if (pkg !~ /(^lib|^python3?-|^golang-|^node-|^ruby-|^rust-|^haskell-|^gir1\.2-|^fonts-|-dev$|-doc$|-dbg$|-dbgsym$|-data$|-common$|^oem-|^task-|-l10n|-locale)/)
+        # libraries, language modules, docs and data are not tools; a program is kept whatever its name (libhivex-bin)
+        lib = (pkg ~ /^(lib|python3?-|golang-|node-|ruby-|rust-|haskell-|gir1\.2-|fonts-|oem-|task-)/ || pkg ~ /(-dev|-doc|-dbg|-dbgsym|-data|-common|-l10n|-locale)$/)
+        if (pkg ~ /(-bin|-tools|-utils|-progs)$/ && sec !~ /^(libdevel|debug|doc)$/) lib = 0
+        if (sec ~ /^(libdevel|oldlibs|debug)$/) lib = 1
+        if (!lib)
           print pkg "\t" sec "\t" desc > SRCH
       }
       pkg = ""; sec = ""; desc = ""; home = ""
@@ -233,7 +242,7 @@ pkg_index() {
     /^Description: / && desc == "" { desc = $2 }
     END { flush() }
   ' ALL="$DATA/pkgs.tsv.tmp" SRCH="$DATA/pkgs.search.tsv.tmp"
-  rm -f "$tmp"
+  rm -f "$tmp" "$tmp.contrib" "$tmp.non-free"
   if [ -s "$DATA/pkgs.tsv.tmp" ]; then
     LC_ALL=C sort -u "$DATA/pkgs.tsv.tmp" -o "$DATA/pkgs.tsv"
     LC_ALL=C sort -u "$DATA/pkgs.search.tsv.tmp" -o "$DATA/pkgs.search.tsv"
@@ -356,7 +365,8 @@ cmdname() {  # brew name → command it installs (ripgrep → rg)
   echo "$1"
 }
 
-installed() { have "$(cmdname "$1")" || { [ -n "$HB" ] && { [ -e "$HB/opt/$1" ] || [ -e "$HB/Caskroom/$1" ]; }; }; }
+installed() { local c; c=$(extra "$1" | cut -d'|' -f6); [ -n "$c" ] && have "$c" && return 0
+  have "$(cmdname "$1")" || { [ -n "$HB" ] && { [ -e "$HB/opt/$1" ] || [ -e "$HB/Caskroom/$1" ]; }; }; }
 
 mantext() {  # command → plain-text man page path: local, else online (arch linux, then debian)
   local f=$CACHE/man/$1.txt
@@ -410,8 +420,8 @@ about() {  # tool → description line (tldr, else brew)
 }
 
 pkg_direct() {  # name → section TAB description TAB homepage, when a package has exactly this name
-  [ -s "$DATA/pkgs.tsv" ] || return 1
-  awk -F'\t' -v t="$1" '$1 == t { print $2 "\t" $3 "\t" $4; found = 1; exit } END { exit !found }' "$DATA/pkgs.tsv"
+  [ -s "$DATA/pkgs.tsv" ] && awk -F'\t' -v t="$1" '$1 == t { print $2 "\t" $3 "\t" $4; found = 1; exit } END { exit !found }' "$DATA/pkgs.tsv" && return 0
+  extra "$1" | awk -F'|' '{ print "extra\t" $2 "\t" $3 }' | grep .
 }
 pkg_of() {  # command → the package that ships it (msfconsole → metasploit-framework); empty when unknown
   [ -s "$DATA/commands.tsv" ] || return 1
@@ -578,22 +588,27 @@ explain() {  # command line → what each part does
 # key|label|what it is for|tools (only the ones that exist on this system's pages are shown)
 cats() {
   cat <<'EOF'
-red-recon|red team · recon & osint|find hosts, ports, subdomains, people and leaks|nmap masscan rustscan amass subfinder theharvester whois dig dnsrecon dnsenum fierce shodan recon-ng sherlock arp-scan netdiscover nbtscan httpx whatweb
-red-web|red team · web attacks|find hidden pages, injections and weak web apps|sqlmap gobuster ffuf feroxbuster dirb dirsearch wfuzz nikto wpscan nuclei commix burpsuite zaproxy xsstrike arjun
-red-pass|red team · passwords & hashes|crack hashes, brute-force logins, build wordlists|hydra john hashcat medusa ncrack crunch cewl hashid hash-identifier patator
+red-recon|red team · recon & osint|find hosts, ports, subdomains, people and leaks|nmap masscan rustscan amass subfinder theharvester whois dig dnsrecon dnsenum fierce shodan recon-ng sherlock arp-scan netdiscover nbtscan httpx whatweb naabu dnsx katana gau waybackurls assetfinder httprobe spiderfoot gowitness eyewitness
+red-web|red team · web attacks|find hidden pages, injections and weak web apps|sqlmap gobuster ffuf feroxbuster dirb dirsearch wfuzz nikto wpscan nuclei commix burpsuite zaproxy xsstrike arjun wapiti
+red-pass|red team · passwords & hashes|crack hashes, brute-force logins, build wordlists|hydra john hashcat medusa ncrack crunch cewl hashid hash-identifier patator stegseek pipal
 red-exploit|red team · exploits & payloads|find and run exploits, build payloads|msfconsole msfvenom searchsploit
-red-ad|red team · windows & active directory|smb, kerberos, ldap and domain attacks|netexec crackmapexec enum4linux enum4linux-ng smbclient smbmap rpcclient ldapsearch evil-winrm kerbrute impacket-secretsdump impacket-psexec impacket-getuserspns bloodhound-python responder
+red-ad|red team · windows & active directory|smb, kerberos, ldap and domain attacks|netexec crackmapexec enum4linux enum4linux-ng smbclient smbmap rpcclient ldapsearch evil-winrm kerbrute impacket-secretsdump impacket-psexec impacket-getuserspns bloodhound-python responder nxc certipy-ad coercer ldapdomaindump impacket-ntlmrelayx
 red-wifi|red team · wireless|capture and attack wi-fi networks|aircrack-ng airmon-ng airodump-ng aireplay-ng airbase-ng wifite reaver bully bettercap kismet hcxdumptool
-red-shell|red team · shells, tunnels & pivoting|connect back, forward ports, tunnel traffic|nc ncat socat chisel proxychains ssh sshuttle ligolo
-blue-net|blue team · network monitoring|watch, capture and measure live traffic|tcpdump tshark wireshark zeek snort suricata ngrep iftop nethogs bandwhich nload vnstat ntopng p0f argus ss netstat lsof
-blue-logs|blue team · logs & detection|read logs, spot attacks, block attackers|journalctl last lastb lastlog who w auditctl ausearch aureport auditd fail2ban-client logwatch lnav goaccess multitail yara grep
-blue-ir|blue team · incident response|what is running, who is logged in, what changed|ps lsof netstat ss sysdig chkrootkit rkhunter systemctl crontab last who sha256sum md5sum shasum
-blue-forensic|blue team · forensics|recover files, read metadata, image and examine disks|autopsy foremost scalpel photorec testdisk binwalk exiftool strings dd dc3dd dcfldd fls mmls bulk_extractor ssdeep sha256sum
-blue-malware|blue team · malware analysis|inspect suspicious files and binaries safely|yara clamscan freshclam file strings xxd hexdump objdump readelf nm ldd radare2 r2 rizin gdb ghidra upx olevba ssdeep
-white-audit|white team · audit & compliance|check a system against good practice|lynis aide tripwire chkrootkit rkhunter sestatus getenforce aa-status apparmor_status chage faillock ssh-audit testssl sslscan
+red-shell|red team · shells, tunnels & pivoting|connect back, forward ports, tunnel traffic|nc ncat socat chisel proxychains ssh sshuttle ligolo-ng weevely
+red-post|red team · post-exploitation|after access: raise privileges, find credentials, keep control|linpeas winpeas pspy mimikatz powershell-empire sliver nishang
+red-mitm|red team · sniffing & spoofing|sit between two machines, read and change their traffic|bettercap ettercap arpspoof mitmproxy mitm6 responder dsniff sslstrip dnschef yersinia macchanger
+red-social|red team · social engineering|phishing and browser attacks, for authorized awareness tests|setoolkit gophish evilginx2 beef-xss
+red-radio|red team · bluetooth, rfid & voip|attack bluetooth devices, access badges and phone systems|btscanner spooftooph bluelog ubertooth-util proxmark3 mfoc mfcuk svmap sipp
+blue-net|blue team · network monitoring|watch, capture and measure live traffic|tcpdump tshark wireshark zeek snort suricata ngrep iftop nethogs bandwhich nload vnstat ntopng p0f argus ss netstat lsof termshark tcpflow netsniff-ng iptraf-ng arkime nfdump softflowd darkstat
+blue-logs|blue team · logs & detection|read logs, spot attacks, block attackers|journalctl last lastb lastlog who w auditctl ausearch aureport auditd fail2ban-client logwatch lnav goaccess multitail yara grep chainsaw hayabusa zircolite sigma-cli logcheck swatch
+blue-ir|blue team · incident response|what is running, who is logged in, what changed|ps lsof netstat ss sysdig chkrootkit rkhunter systemctl crontab last who sha256sum md5sum shasum osqueryi velociraptor volatility3 unhide lime-forensics
+blue-forensic|blue team · forensics|recover files, read metadata, image and examine disks|autopsy foremost scalpel photorec testdisk binwalk exiftool strings dd dc3dd dcfldd fls mmls bulk_extractor ssdeep sha256sum guymager ewfacquire ddrescue sleuthkit regripper extundelete ext4magic plaso hashdeep dumpzilla rifiuti2
+blue-malware|blue team · malware analysis|inspect suspicious files and binaries safely|yara clamscan freshclam file strings xxd hexdump objdump readelf nm ldd radare2 r2 rizin gdb ghidra upx olevba ssdeep capa floss diec apktool jadx cutter edb-debugger
+white-audit|white team · audit & compliance|check a system against good practice|lynis aide tripwire chkrootkit rkhunter sestatus getenforce aa-status apparmor_status chage faillock ssh-audit testssl sslscan oscap debsecan tiger prowler scoutsuite
 white-harden|white team · hardening & firewalls|lock a system down|ufw iptables nft firewall-cmd sshd ssh-keygen passwd chage fail2ban-client systemctl
-white-scan|white team · vulnerability & code scanning|find known vulnerabilities, leaked secrets and bad configs|trivy grype syft checkov tfsec semgrep bandit gitleaks trufflehog hadolint kube-bench
-white-crypto|white team · encryption & secrets|encrypt files and disks, manage keys and secrets|gpg age openssl sops vault pwgen cryptsetup veracrypt certbot ssh-keygen
+white-scan|white team · vulnerability & code scanning|find known vulnerabilities, leaked secrets and bad configs|trivy grype syft checkov tfsec semgrep bandit gitleaks trufflehog hadolint kube-bench osv-scanner dependency-check kubescape dockle cosign
+white-crypto|white team · encryption & secrets|encrypt files and disks, manage keys and secrets|gpg age openssl sops vault pwgen cryptsetup veracrypt certbot ssh-keygen gocryptfs keepassxc-cli pass minisign
+white-report|white team · reporting & notes|write up findings, keep evidence, record what you did|faraday dradis cherrytree asciinema script
 day-files|everyday · files & folders|find, copy, move, compress, sync|ls cd cp mv rm mkdir find fd tree tar zip unzip gzip rsync ln chmod chown du df
 day-text|everyday · text & data|search, edit and transform text, json and csv|grep rg sed awk cut sort uniq wc head tail less jq yq diff tr xargs
 day-system|everyday · system & processes|see what's running, kill it, schedule it|ps top htop btop kill pkill killall lsof uptime free crontab systemctl launchctl sudo
@@ -601,16 +616,36 @@ day-net|everyday · network|download, test connections, find your ip|curl wget p
 day-dev|everyday · development|git, containers, packages, builds|git gh docker docker-compose kubectl npm pip python make brew apt node go cargo
 EOF
 }
+extras() {  # well-known tools that no package index has: name|what it does|website|how to install|homebrew name|command
+  cat <<'EOF'
+kerbrute|Find valid Active Directory usernames and test passwords through Kerberos pre-authentication|https://github.com/ropnop/kerbrute|go install github.com/ropnop/kerbrute@latest||
+waybackurls|List every URL of a domain that the Wayback Machine has saved|https://github.com/tomnomnom/waybackurls|go install github.com/tomnomnom/waybackurls@latest||
+hayabusa|Build a fast timeline of Windows event logs (EVTX) and hunt threats in it with Sigma rules|https://github.com/Yamato-Security/hayabusa|download: https://github.com/Yamato-Security/hayabusa/releases||
+zircolite|Run Sigma detection rules over Windows event logs (EVTX), Auditd and JSON logs|https://github.com/wagga40/Zircolite|download: https://github.com/wagga40/Zircolite/releases||
+sigma-cli|Turn Sigma detection rules into queries for a SIEM (Splunk, Elastic, QRadar…); the command is sigma|https://github.com/SigmaHQ/sigma-cli|pipx install sigma-cli||sigma
+osqueryi|Ask the system questions in SQL: processes, open ports, users, startup items, installed software|https://osquery.io|download: https://osquery.io/downloads|osquery|
+velociraptor|Collect forensic evidence and hunt for threats across many machines at once|https://github.com/Velocidex/velociraptor|download: https://github.com/Velocidex/velociraptor/releases||
+volatility3|Analyse a memory dump: processes, network connections, injected code; the command is vol|https://github.com/volatilityfoundation/volatility3|pipx install volatility3||vol
+capa|Tell what a program can do (persistence, keylogging, networking…) from the file alone|https://github.com/mandiant/capa|pipx install flare-capa||
+floss|Pull hidden and obfuscated strings out of malware|https://github.com/mandiant/flare-floss|pipx install flare-floss||
+dockle|Check a container image against security best practices|https://github.com/goodwithtech/dockle|download: https://github.com/goodwithtech/dockle/releases||
+EOF
+}
+extra() {  # name → its extras row
+  extras | awk -F'|' -v t="$1" '$1 == t { print; found = 1; exit } END { exit !found }'
+}
 
 install_cmd() {  # tool → the command that installs it here (empty when unknown)
-  local t=$1 k n pk; pk=$(pkg_name "$t")
+  local t=$1 k n pk ex; pk=$(pkg_name "$t"); ex=$(extra "$t")
   if [ -n "$HB" ]; then
-    for n in "$t" "$pk"; do
+    for n in "$t" "$pk" $(printf '%s' "$ex" | cut -d'|' -f5); do
       k=$(awk -F'\t' -v t="$n" '$1 == t { print $2; exit }' "$DATA/brew.txt" 2>/dev/null)
       case $k in formula) echo "brew install $n"; return ;; cask) echo "brew install --cask $n"; return ;; esac
     done
   fi
-  if have apt-get; then echo "sudo apt install $pk"
+  if [ -n "$ex" ] && ! { [ -s "$DATA/pkgs.tsv" ] && awk -F'\t' -v t="$pk" '$1 == t { f = 1; exit } END { exit !f }' "$DATA/pkgs.tsv"; }; then
+    ex=$(printf '%s' "$ex" | cut -d'|' -f4); case $ex in "download: "*) ;; *) echo "$ex" ;; esac   # a download is no command
+  elif have apt-get; then echo "sudo apt install $pk"
   elif have dnf; then echo "sudo dnf install $pk"
   elif have pacman; then echo "sudo pacman -S $pk"
   elif have apk; then echo "sudo apk add $pk"
@@ -634,6 +669,7 @@ warn_line() { is_red "$1" && printf '%s%s%s\n' "$R" "$WARN" "$X"; return 0; }
 
 platform_of() { awk -F'\t' -v t="$1" '$1 == t { print $2; exit }' "$DATA/tools.tsv"; }
 
+download_url() { extra "$1" | cut -d'|' -f4 | sed -n 's/^download: //p' | grep .; }  # tool → its release page, when that is the way to get it
 status_lines() {  # tool → installed / how to install, two short lines
   local t=$1 ic p
   if installed "$t"; then printf '%s● installed%s\n' "$G" "$X"; return; fi
@@ -641,6 +677,7 @@ status_lines() {  # tool → installed / how to install, two short lines
   local pk; pk=$(pkg_name "$t")
   printf '%s○ not installed%s%s\n' "$A" "$X" "$([ "$pk" != "$t" ] && printf '  %s(%s comes with the %s package)%s' "$D" "$t" "$pk" "$X")"
   if [ -n "$ic" ]; then printf '%sinstall:%s %s%s%s   %sctrl-y copies it%s\n' "$F" "$X" "$B" "$ic" "$X" "$D" "$X"
+  elif ic=$(download_url "$t"); then printf '%sdownload it from%s %s%s%s\n' "$F" "$X" "$S" "$ic" "$X"
   elif [ "$PLAT" = osx ] && [ "$p" = linux ]; then printf '%slinux only — use it on kali, ubuntu or another linux%s\n' "$F" "$X"
   else printf '%sno package found — see its website%s\n' "$F" "$X"; fi
 }
@@ -652,6 +689,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
   [ -s "$DATA/pkgs.search.tsv" ] && pkgf=$DATA/pkgs.search.tsv
   local cmdf=""; [ -s "$DATA/commands.tsv" ] && cmdf=$DATA/commands.tsv
   cats > "$CACHE/cats.txt"
+  extras | awk -F'|' '{ print $1 "\textra\t" $2 }' > "$CACHE/extra.pkgs.search.tsv"
   awk -F'\t' -v q="$q" -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" '
     BEGIN {
       ql = tolower(q); gsub(/^ +| +$/, "", ql); nq = split(ql, raw, " ")
@@ -716,6 +754,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
       return (h ~ /(exploit|payload|shellcode|metasploit|brute.?forc|bruteforc| crack|cracker|wordlist|pentest|penetration test|vulnerab|backdoor|rootkit |keylog|poison|spoof|mitm|man-in-the-middle|sql injection|sqli |[^a-z]xss[^a-z]|phish|post-exploit|privilege escalat|lateral move|credential|reverse shell|deauth|wifi crack|hash cracker|offensive|red team|c2 framework|command and control)/)
     }
     FILENAME ~ /cats\.txt$/     { split($0, c, "|"); ck[++NC] = c[1]; cl[NC] = c[2]; cb[NC] = c[3]; ct[NC] = c[4]
+                                  m = split(c[4], cm, " "); for (i = 1; i <= m; i++) member[cm[i]] = 1
                                   if (c[1] ~ /^red-/) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) red[cm[i]] = 1 }
                                   if (c[1] ~ /^(blue|white)-/) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) safe[cm[i]] = 1 }
                                   if (nq >= 2 && score(c[2] " " c[3], "") >= 100) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) boost[cm[i]] = 80 }
@@ -725,9 +764,12 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
                                   if (nw > 0 && nq >= 2) { s = score($3, $1); if (s > 0 && (s >= need || ($1 in boost) && s >= 100)) keep("T\t" $1, s + 20 + bonus($1)) }
                                   next }
     FILENAME ~ /brew\.txt$/     { add($1); kind[$1] = $2; next }
-    FILENAME ~ /commands\.tsv$/ { if (nq == 1 && tolower($1) == ql) { acmd = $1; apkg = $2 } next }
+    FILENAME ~ /commands\.tsv$/ { if (nq == 1 && tolower($1) == ql) { acmd = $1; apkg = $2 }
+                                  if (($1 in member) && !($1 in seen)) via[$2] = via[$2] " " $1; next }   # linpeas → peass
     FILENAME ~ /pkgs\.search\.tsv$/ {
       if (apkg != "" && $1 == apkg) adesc = $3
+      if (($1 in member) && !($1 in seen) && !($1 in pd)) pd[$1] = $3   # a curated tool known only as a package
+      if ($1 in via) { m = split(via[$1], cm, " "); for (i = 1; i <= m; i++) if (!(cm[i] in pd)) pd[cm[i]] = $3 }
       if (only != "" || ql == "" || $1 in seen) next
       ln = tolower($1); sc = 0
       if (ln == ql || ln == dash) sc = 1000
@@ -765,7 +807,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
     }
     function catrow(i,   n, m, k, have_, cnt) {
       n = split(ct[i], m, " "); cnt = 0; have_ = 0
-      for (k = 1; k <= n; k++) if (m[k] in seen) { cnt++; if (m[k] in inst) have_++ }
+      for (k = 1; k <= n; k++) if ((m[k] in seen) || (m[k] in pd)) { cnt++; if (m[k] in inst) have_++ }
       if (cnt == 0) return
       printf "%s▸%s %s %s%-44s%s %s%s · %d tools, %d installed%s\tG\t%s\n", A, X, ((ck[i] ~ /^red-/) ? R "⚠" X : " "), B, cl[i], X, F, cb[i], cnt, have_, X, ck[i]
     }
@@ -775,10 +817,11 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
       return ok
     }
     END {
-      if (only != "") { n = split(only, o, " "); for (i = 1; i <= n; i++) if (o[i] in seen) row(o[i]); exit }
+      if (only != "") { n = split(only, o, " "); for (i = 1; i <= n; i++) if (o[i] in seen) row(o[i]); else if (o[i] in pd) prow(o[i], pd[o[i]]); exit }
       if (ql == "") { for (i = 1; i <= NC; i++) catrow(i); for (i = 1; i <= N; i++) row(order[i]); exit }
       if (nq >= 2 && ql ~ / -/) printf "%s?%s %sexplain%s  %s\tX\t%s\n", C, X, B, X, q, q
       for (i = 1; i <= NC; i++) if (catmatch(i)) catrow(i)
+      if (ql ~ /^(red|blue|white) teams?$/ || ql == "everyday") exit
       for (i = 1; i <= N; i++) { n = order[i]; ln = tolower(n)
         if (ln == ql || ln == dash) r0[++a0] = n
         else if (index(ln, ql) == 1 || index(ln, dash) == 1) r1[++a1] = n
@@ -803,7 +846,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
         else if (z[1] == "P" && !(z[2] in shown)) { prow(z[2], z[3]); shown[z[2]] = 1 }
       }
       for (i = 1; i <= a3 && i <= 60; i++) row(r3[i])
-    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${HB:+"$DATA/brew.txt"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$DATA/examples.tsv" 2>/dev/null
+    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${HB:+"$DATA/brew.txt"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$CACHE/extra.pkgs.search.tsv" "$DATA/examples.tsv" 2>/dev/null
 }
 
 cat_tools() {  # category key → its rows (only tools this system knows)
@@ -940,7 +983,7 @@ last_page() {
 }
 
 names() {  # every tool name, for tab completion
-  { cut -f1 "$DATA/tools.tsv" 2>/dev/null; cat "$CACHE/local.txt" 2>/dev/null; } | LC_ALL=C sort -u
+  { cut -f1 "$DATA/tools.tsv" 2>/dev/null; cat "$CACHE/local.txt" 2>/dev/null; extras | cut -d'|' -f1; } | LC_ALL=C sort -u
 }
 completion() {
   case ${1:-${SHELL##*/}} in
@@ -951,11 +994,14 @@ _manual() {
   if (( CURRENT == 2 )); then
     local -a subs tools
     subs=('explain:what every part of a command does' 'how:search with a question' 'last:explain your last command'
-          'saved:your saved commands' 'update:refresh the offline data' 'completion:tab completion script')
+          'saved:your saved commands' 'tool:open a tool by name' 'update:the newest manual and fresh data'
+          'doctor:check every part' 'completion:tab completion script')
     tools=(${(f)"$(command manual __names 2>/dev/null)"})
     _describe -t commands 'manual' subs; compadd -a tools
   elif [[ $words[2] == (explain|-e) ]]; then
     words=(${words[3,-1]}); (( CURRENT -= 2 )); _normal
+  elif [[ $words[2] == (tool|-t) ]] && (( CURRENT == 3 )); then
+    compadd ${(f)"$(command manual __names 2>/dev/null)"}
   elif [[ $words[2] == completion ]]; then
     compadd zsh bash fish
   fi
@@ -968,9 +1014,10 @@ ZSH
 _manual() {
   local cur=${COMP_WORDS[COMP_CWORD]}
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=($(compgen -W "explain how last saved update completion $(command manual __names 2>/dev/null)" -- "$cur"))
+    COMPREPLY=($(compgen -W "explain how last saved tool update doctor completion $(command manual __names 2>/dev/null)" -- "$cur"))
   elif [ "${COMP_WORDS[1]}" = explain ] || [ "${COMP_WORDS[1]}" = -e ]; then
     if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -c -- "$cur")); else COMPREPLY=($(compgen -f -- "$cur")); fi
+  elif [ "${COMP_WORDS[1]}" = tool ] && [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W "$(command manual __names 2>/dev/null)" -- "$cur"))
   elif [ "${COMP_WORDS[1]}" = completion ]; then COMPREPLY=($(compgen -W "zsh bash fish" -- "$cur"))
   fi
 }
@@ -984,10 +1031,13 @@ complete -c manual -n '__fish_use_subcommand' -a 'explain' -d 'what every part o
 complete -c manual -n '__fish_use_subcommand' -a 'how' -d 'search with a question'
 complete -c manual -n '__fish_use_subcommand' -a 'last' -d 'explain your last command'
 complete -c manual -n '__fish_use_subcommand' -a 'saved' -d 'your saved commands'
-complete -c manual -n '__fish_use_subcommand' -a 'update' -d 'refresh the offline data'
+complete -c manual -n '__fish_use_subcommand' -a 'tool' -d 'open a tool by name'
+complete -c manual -n '__fish_use_subcommand' -a 'update' -d 'the newest manual and fresh data'
+complete -c manual -n '__fish_use_subcommand' -a 'doctor' -d 'check every part'
 complete -c manual -n '__fish_use_subcommand' -a 'completion' -d 'tab completion script'
 complete -c manual -n '__fish_use_subcommand' -a '(command manual __names 2>/dev/null)'
 complete -c manual -n '__fish_seen_subcommand_from explain' -a '(__fish_complete_subcommand --fcs-skip=2)'
+complete -c manual -n '__fish_seen_subcommand_from tool' -a '(command manual __names 2>/dev/null)'
 complete -c manual -n '__fish_seen_subcommand_from completion' -a 'zsh bash fish'
 FISH
     ;;
@@ -1056,7 +1106,7 @@ foot() {  # a newer version, if any, goes on a second footer line
 }
 
 tool_page() {  # interactive page for one tool; returns when the user presses Esc
-  local t=$1 info d h hdr sel ic
+  local t=$1 info d h hdr sel ic dl
   d=$(about "$t"); info=$(brewinfo "$t"); h=$(printf "%s" "$info" | cut -f3)
   [ -z "$h" ] && { local f; f=$(page_file "$t") && h=$(sed -n 's/^> More information: <\(.*\)>\.$/\1/p' "$f"); }
   [ -z "$h" ] && h=$(pkginfo "$t" | cut -f3)
@@ -1066,6 +1116,7 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
   ic=""; installed "$t" || ic=$(install_cmd "$t")
   {
     [ -n "$ic" ] && printf '%s⬇ install%s  %s%s%s\tI\t%s\t%s\0' "$A$BO" "$X" "$B" "$ic" "$X" "$ic" "$t"
+    [ -z "$ic" ] && ! installed "$t" && dl=$(download_url "$t") && printf '%s⬇ download%s  %s%s%s\tW\t%s\0' "$A$BO" "$X" "$S" "$dl" "$X" "$dl"
     examples_of "$t" | while IFS=$'\t' read -r e c; do
       printf '%s\n  %s\tE\t%s\t%s\0' "$(printf '%s' "$e" | desc_color)" "$(printf '%s' "$c" | cmd_color)" "$t" "$c"
     done
@@ -1148,7 +1199,7 @@ print_page() {  # non-interactive page (for pipes)
   h=$(homepage_of "$t"); [ -n "$h" ] && printf '%s%s%s\n' "$S" "$h" "$X"
   is_red "$t" && printf '%s%s%s\n' "$R" "$WARN" "$X"
   if installed "$t"; then printf '%s● installed%s\n' "$G" "$X"
-  else ic=$(install_cmd "$t"); [ -n "$ic" ] && printf '%s○ not installed · %s%s%s\n' "$A" "$B" "$ic" "$X"; fi
+  else ic=$(install_cmd "$t"); [ -n "$ic" ] || ic=$(download_url "$t"); [ -n "$ic" ] && printf '%s○ not installed · %s%s%s\n' "$A" "$B" "$ic" "$X"; fi
   echo
   [ -n "$ex" ] && printf '%s\n' "$ex" | while IFS=$'\t' read -r e c; do
     printf '%s\n' "$e" | desc_color; printf '  %s\n\n' "$(printf '%s' "$c" | cmd_color)"
@@ -1166,6 +1217,7 @@ help() {
     ${c}manual${e}                          the search box: type a tool, or a question in plain words
     ${c}manual tar${e}                      a tool's page: examples to fill in, every option, how to install it
     ${c}manual how compress a folder${e}    the search box, opened with a question
+    ${c}manual tool last${e}                a tool whose name is also a manual command (last, update…)
 
   ${h}UNDERSTAND A COMMAND${e}
     ${c}manual explain tar -xzf a.tgz${e}   what every part does, and a warning when it is risky
@@ -1266,6 +1318,8 @@ case $1 in
   doctor)    doctor ;;
   explain|-e) shift; ensure; [ $# -gt 0 ] || die "usage: manual explain <command>"; printf '\n'; explain "$*"; printf '\n' ;;
   how|-q)    shift; home "$*" ;;
+  tool|-t)   shift; [ $# -gt 0 ] || die "usage: manual tool <name>"; ensure; t=$*; t=${t// /-}
+             if [ -t 1 ]; then pick_fzf; locals; foot; tool_page "$t"; else print_page "$t"; fi ;;
   -h|--help|help) help ;;
   -v|--version) v=$(latest) && echo "manual $VERSION  ($v is out — update: $(update_cmd))" || echo "manual $VERSION" ;;
   "")        home ;;
