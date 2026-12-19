@@ -44,7 +44,31 @@ Subcommands work too: `manual explain git commit --amend`.
 Tab completes file names. The finished command is explained and copied to the clipboard, and
 `manual` asks whether to run it now.
 
-**Every tool.** That covers 5,000+ offline pages, every Homebrew formula and app (~16,000), and
+**Red, blue and white team, plus everyday work.** Open the box and browse by category:
+recon & OSINT, web attacks, passwords & hashes, exploits, Windows & Active Directory, wireless,
+shells & pivoting · network monitoring, logs & detection, forensics, malware analysis · audit &
+hardening · files, text, system, network, development. Each category shows how many of its
+tools you already have.
+
+```
+manual › crack password hash
+▸ red team · passwords & hashes   9 tools, 0 installed
+› john       Crack password hashes
+› hashcat    …
+manual › find hidden directories on a website
+○ gobuster   Brute-forces hidden paths on web servers
+```
+
+**See at a glance what you have.** `●` installed, `○` not installed. A missing tool shows the exact
+command that installs it on your system (brew, apt, dnf, pacman, apk), and **Ctrl+Y** copies it.
+
+**Quick copy.** **Ctrl+Y** copies whatever is highlighted: an example command, or an install command.
+
+**Every option, A–Z, even before you install.** If there's no man page on your machine, it is
+fetched from Arch Linux or Debian, so `explain` and the full reference work for tools you don't
+have yet.
+
+**Every tool.** That covers 7,500+ offline pages (33,000 examples, all platforms), every Homebrew formula and app (~16,000), and
 every command already on your machine. Installed tools show a green dot. A tool you don't have
 yet shows its install command.
 
@@ -68,12 +92,12 @@ are cached for 7 days.
 | `manual explain <command>` | what every part does |
 | `manual update` | refresh the offline pages |
 
-In the box, **Enter** opens a result and **Esc** goes back.
+In the box: **Enter** opens · **Ctrl+Y** copies · **Esc** goes back.
 
 ## Requirements
 
 `bash`, `curl`, `unzip`, `awk`, `tar` (already on almost every system). `man` is needed for
-explanations. `fzf` 0.56+ is used for the search box: if yours is missing or older, `manual`
+explanations. `fzf` 0.65+ is used for the search box: if yours is missing or older, `manual`
 downloads its own copy into `~/.local/share/manual/bin`.
 
 ## Uninstall
