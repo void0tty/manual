@@ -1,0 +1,53 @@
+name: test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      MANUAL_COLORS: none
+      MANUAL_CMD_URL: file://${{ github.workspace }}/data/commands.tsv.gz
+    steps:
+      - uses: actions/checkout@v4
+      - name: lint
+        run: |
+          command -v shellcheck >/dev/null || brew install shellcheck
+          bash -n manual && sh -n install.sh
+          shellcheck -s bash -S warning manual scripts/build-commands.sh
+          shellcheck -s sh install.sh
+      - name: offline data
+        run: ./manual update
+      - name: basics
+        run: |
+          ./manual --version
+          ./manual tar | grep -q "Archiving utility"
+          ./manual explain tar -xzf a.tgz | grep -q "Extract"
+      - name: a command finds its package
+        run: |
+          ./manual msfconsole | grep -q metasploit-framework
+          ./manual searchsploit | grep -qE "exploitdb"
+      - name: risky commands are flagged
+        run: |
+          ./manual explain 'rm -rf /' | grep -q "DANGER"
+          ./manual explain 'dd if=x.iso of=/dev/sdb' | grep -q "DANGER"
+          ./manual explain 'git reset --hard' | grep -q "careful"
+          ! ./manual explain 'ls -la' | grep -qE "DANGER|careful"
+      - name: last command
+        run: |
+          printf 'ls\ngrep -rn TODO src\nmanual last\n' > "$RUNNER_TEMP/h"
+          MANUAL_SHELL=bash HISTFILE="$RUNNER_TEMP/h" ./manual last | grep -q "grep -rn TODO src"
+      - name: saved
+        run: |
+          ./manual __save X 'du -sh * | sort -h' | grep -q saved
+          ./manual saved | grep -q 'du -sh'
+      - name: completion scripts
+        run: |
+          ./manual completion bash > "$RUNNER_TEMP/c.bash" && bash -n "$RUNNER_TEMP/c.bash"
+          ./manual completion zsh | grep -q compdef
+          ./manual completion fish | grep -q "complete -c manual"

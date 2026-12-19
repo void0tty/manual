@@ -3,8 +3,16 @@
 **One search box for every command-line tool.** Type a tool name or a plain question.
 `manual` shows real examples, explains every part of a command, and fills a command in with you.
 
+![manual: search in plain words, fill in an example, save it, and see what a risky command does](docs/demo.gif)
+
 ```
 curl -fsSL https://raw.githubusercontent.com/void0tty/manual/main/install.sh | sh
+```
+
+or with Homebrew:
+
+```
+brew install void0tty/tap/manual
 ```
 
 Works on macOS, Linux (Ubuntu, Debian, Kali, Fedora, Arch…), WSL and BSD, in any terminal.
@@ -44,6 +52,19 @@ $ manual explain tar -xzvf backup.tar.gz -C ~/out
   -C                       … change directories after opening the archive but before extracting …
 ```
 
+**Risky commands are flagged.** Commands that destroy things get a red `💀 DANGER` line: wiping a
+disk with `dd` or `mkfs`, `rm -rf /` or your home folder, a fork bomb, `chmod -R` on the whole system.
+Running one of them from `manual` also needs you to type `i am sure`. Commands that need care get a
+yellow `⚠ careful` line: `rm -rf`, `git reset --hard`, `git push --force`, `curl … | sh`.
+
+```
+$ manual explain rm -rf build
+  ⚠ careful deletes files and whole folders for good, without asking (they do not go to the Trash)
+```
+
+**Explain the command you just ran.** `manual last` explains the last command in your shell history,
+for when you pasted something from a tutorial and want to know what it did.
+
 It also explains pipes, redirects and `sudo` (`manual explain 'ps aux | grep node > out.txt'`) and
 subcommands (`manual explain git commit --amend`).
 
@@ -66,9 +87,17 @@ it is an attack tool. Their pages say *only use it on systems you own or have wr
 test*. Before `manual` runs one of their commands, you have to type `authorized`.
 
 **See at a glance what you have.** `●` installed, `○` not installed. A missing tool shows the exact
-command that installs it (brew, apt, dnf, pacman, apk), and installing always asks first.
+command that installs it (brew, apt, dnf, pacman, apk), and installing always asks first. A command
+named unlike its package still finds it: `msfconsole` → `metasploit-framework`, `searchsploit` →
+`exploitdb`, `7z` → `7zip` (40,000+ commands, mapped from the Kali/Debian archive).
 
 **Quick copy.** **Ctrl+Y** copies whatever is highlighted: an example command, or an install command.
+
+**Your own cheatsheet.** **Ctrl+S** saves the highlighted command. `manual saved` lists what you saved
+and the commands you filled in lately: Enter uses one again, Ctrl+D deletes it.
+
+**Tab completion** for zsh, bash and fish: `manual ta<Tab>` → `tar`, `tail`, `tac`. The installer
+sets it up; or add `manual completion zsh` (or `bash`, `fish`) to your shell yourself.
 
 **Each tool's page has** simple examples, more examples (cheat.sh), every option A–Z (man page),
 its website, and an install command when the tool is missing.
@@ -85,9 +114,12 @@ working from what it has and retries the online sources when you're back.
 | `manual tar` · `manual git commit` | a tool's page |
 | `manual how rename many files` | the search box, opened with a question |
 | `manual explain <command>` | what every part of a command does |
+| `manual last` | explain the last command you ran |
+| `manual saved` | your saved commands, and the ones you used lately |
+| `manual completion zsh\|bash\|fish` | print the tab-completion script |
 | `manual update` | refresh the offline data |
 
-In the box: **Enter** opens · **Ctrl+Y** copies · **Esc** goes back.
+In the box: **Enter** opens · **Ctrl+Y** copies · **Ctrl+S** saves · **Esc** goes back.
 
 ## Requirements
 
@@ -117,6 +149,8 @@ export MANUAL_COLORS=256         # or truecolor, 16, none
 ```
 rm ~/.local/bin/manual && rm -rf ~/.local/share/manual ~/.cache/manual
 ```
+
+Then delete the lines under `# manual` in your `~/.zshrc` or `~/.bashrc`. With Homebrew: `brew uninstall manual`.
 
 ## Credits
 

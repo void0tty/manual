@@ -5,10 +5,13 @@
 #   manual <tool> [sub]        a tool's page        (manual tar, manual git commit)
 #   manual explain <command>   what every part of a command does
 #   manual how <question>      search box opened with a question (manual how compress a folder)
+#   manual last                explain the last command you ran in this shell
+#   manual saved               your saved commands (ctrl-s saves one) and the ones you used lately
+#   manual completion <shell>  tab completion for zsh, bash or fish
 #   manual update              refresh the offline data
 #   manual --version
 #
-# in the box: enter opens · ctrl-y copies · esc goes back
+# in the box: enter opens · ctrl-y copies · ctrl-s saves · esc goes back
 #
 # colours fit any terminal: 24-bit, 256 or 16 colours, dark or light background, detected.
 #   MANUAL_THEME=dark|light   MANUAL_COLORS=truecolor|256|16|none   NO_COLOR=1
@@ -16,7 +19,7 @@
 # offline (downloaded once, ~25 MB): 7,500+ tldr pages and the Kali/Debian package index (72,000+).
 # online, cached 7 days: Homebrew, cheat.sh, Arch/Debian man pages. local: your man pages.
 # needs: bash, curl, unzip, gzip, awk, tar, man (fzf is fetched if missing).   tldr pages: CC BY 4.0
-VERSION=1.4.0
+VERSION=1.5.0
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -27,6 +30,7 @@ case $(uname -s) in Darwin) PLAT=osx ;; FreeBSD) PLAT=freebsd ;; OpenBSD) PLAT=o
 PAGES=$DATA/pages
 ZIP_URL=https://github.com/tldr-pages/tldr/releases/latest/download/tldr-pages.en.zip
 PKG_URL=${MANUAL_PKG_URL:-https://http.kali.org/kali/dists/kali-rolling/main/binary-amd64/Packages.gz}
+CMD_URL=${MANUAL_CMD_URL:-https://raw.githubusercontent.com/void0tty/manual/main/data/commands.tsv.gz}   # command → package
 for p in "$HOMEBREW_PREFIX" /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew; do
   [ -n "$p" ] && [ -x "$p/bin/brew" ] && { HB=$p; break; }
 done
@@ -83,6 +87,7 @@ fzc() {  # hex  16-colour-value → an fzf colour, in Z
 }
 
 # decided once by the top-level manual; the search box's helpers inherit it instead of asking the terminal again
+case ${1:-} in completion|__names) MANUAL__INNER=1 MANUAL__DEPTH=none ;; esac
 if [ -z "${MANUAL__INNER:-}" ]; then
   OUT_TTY=0; [ -t 1 ] && OUT_TTY=1
   DEPTH=$(color_depth); THEME=dark
@@ -134,6 +139,7 @@ update() {
     } > "$DATA/brew.txt"
   fi
   pkg_index
+  cmd_index
   printf '%s  %s tldr pages · %s examples · %s packages ready%s\n' "$G" "$(wc -l < "$DATA/tools.tsv" | tr -d ' ')" \
     "$(wc -l < "$DATA/examples.tsv" | tr -d ' ')" "$([ -s "$DATA/pkgs.tsv" ] && wc -l < "$DATA/pkgs.tsv" | tr -d ' ' || echo 0)" "$X" >&2
 }
@@ -169,6 +175,18 @@ pkg_index() {
     LC_ALL=C sort -u "$DATA/pkgs.search.tsv.tmp" -o "$DATA/pkgs.search.tsv"
   fi
   rm -f "$DATA/pkgs.tsv.tmp" "$DATA/pkgs.search.tsv.tmp"
+}
+
+# commands.tsv: command → package, for commands named unlike their package (msfconsole → metasploit-framework)
+cmd_index() {
+  local tmp; tmp=$(mktemp "${TMPDIR:-/tmp}/manual.XXXXXX") || return 0
+  if curl -fsSL --max-time 60 -A curl/8 "$CMD_URL" -o "$tmp" 2>/dev/null && gzip -cd "$tmp" > "$DATA/commands.tsv.tmp" 2>/dev/null \
+     && [ -s "$DATA/commands.tsv.tmp" ]; then
+    mv "$DATA/commands.tsv.tmp" "$DATA/commands.tsv"
+  else
+    rm -f "$DATA/commands.tsv.tmp"
+  fi
+  rm -f "$tmp"
 }
 
 # tools.tsv: name, platform, description · examples.tsv: tool, description, command
@@ -327,9 +345,20 @@ about() {  # tool → description line (tldr, else brew)
   printf '%s' "$d"
 }
 
-pkginfo() {  # name → section TAB description TAB homepage, from the package index
+pkg_direct() {  # name → section TAB description TAB homepage, when a package has exactly this name
   [ -s "$DATA/pkgs.tsv" ] || return 1
   awk -F'\t' -v t="$1" '$1 == t { print $2 "\t" $3 "\t" $4; found = 1; exit } END { exit !found }' "$DATA/pkgs.tsv"
+}
+pkg_of() {  # command → the package that ships it (msfconsole → metasploit-framework); empty when unknown
+  [ -s "$DATA/commands.tsv" ] || return 1
+  awk -F'\t' -v t="$1" '$1 == t { print $2; found = 1; exit } END { exit !found }' "$DATA/commands.tsv"
+}
+pkg_name() {  # tool → its package name: itself, or the package its command comes from
+  local p; if pkg_direct "$1" >/dev/null; then printf '%s' "$1"; elif p=$(pkg_of "$1"); then printf '%s' "$p"; else printf '%s' "$1"; fi
+}
+pkginfo() {  # name → section TAB description TAB homepage, from the package index (a command finds its package)
+  local p; pkg_direct "$1" && return 0
+  p=$(pkg_of "$1") && pkg_direct "$p"
 }
 
 homepage_of() {  # name → homepage (brew first, then package index)
@@ -352,6 +381,41 @@ sudo=run as administrator (root); asks for your password
 $(…)=run the command inside and put its output here
 *=wildcard: matches any characters in a file name
 ~=your home folder'
+
+danger() {  # command line → "skull<TAB>why" (destroys things) or "care<TAB>why" (be careful), else nothing
+  printf '%s' " $* " | tr '\t\n' '  ' | awk '{
+    l = $0; d = "(/dev/(r?disk[0-9]|sd[a-z]|hd[a-z]|vd[a-z]|nvme[0-9]|mmcblk[0-9]|xvd[a-z]))"
+    rec = (l ~ /[ ;&|(]rm [^;&|]*(-[a-zA-Z]*[rR]|--recursive)/)
+    if (l ~ /:\(\) *\{ *: *\| *: *& *\} *; *:/) { print "skull\tfork bomb: it copies itself until the computer freezes"; exit }
+    if (rec && (l ~ /--no-preserve-root/ || l ~ /[ ](\/|\/\*|~|~\/|~\/\*|\$HOME|\$HOME\/|\$HOME\/\*|"\$HOME"|\/(bin|boot|etc|lib|usr|var|sbin|opt|home|root|Users|System|Library|Applications)\/?\*?)[ ;&|)]/)) {
+      print "skull\tdeletes your whole system or your home folder, for good"; exit }
+    if (l ~ ("[ ;&|(]dd [^;&|]*of= *\"?" d) || l ~ ("> *\"?" d)) { print "skull\twrites straight onto a disk: everything on it is replaced"; exit }
+    if (l ~ /[ ;&|(](mkfs[.a-z0-9]*|wipefs|newfs[_a-z]*) / || l ~ /diskutil +(erase|zeroDisk|randomDisk|secureErase|reformat|partitionDisk)/) { print "skull\tformats or wipes a drive: everything on it is erased"; exit }
+    if (l ~ /[ ;&|(]shred [^;&|]*\/dev\//) { print "skull\toverwrites a whole drive so nothing can be recovered"; exit }
+    if (l ~ /[ ;&|(](chmod|chown|chgrp) [^;&|]*-[a-zA-Z]*R[^;&|]* (\/|\/\*|~|\$HOME|\/(etc|usr|bin|var|System|Library))[ ;&|)]/) { print "skull\tchanges every file on the system: it can stop it from starting"; exit }
+    if (l ~ /[ ;&|(]kill +-(9|KILL|SIGKILL) +-1[ ;&|)]/ || l ~ /[ ;&|(]killall5? +-9 [ ;&|)]/) { print "skull\tkills every program you are running at once"; exit }
+    if (l ~ /[ ;&|(]mv [^;&|]* \/dev\/null[ ;&|)]/) { print "skull\tmoves the file into nothing: it is gone"; exit }
+    if (l ~ /(curl|wget)[^|;&]*\| *(sudo +)?(ba|z|da|k|fi)?sh[ ;&|)]/) { print "care\truns a script from the internet without showing it to you first: only for sources you trust"; exit }
+    if (rec) { print "care\tdeletes files and whole folders for good, without asking (they do not go to the Trash)"; exit }
+    if (l ~ /[ ;&|(]rm [^;&|]*-[a-zA-Z]*f/) { print "care\tdeletes for good, without asking (not to the Trash)"; exit }
+    if (l ~ /[ ;&|(]shred /) { print "care\toverwrites the file so it can never be recovered"; exit }
+    if (l ~ /git +reset [^;&|]*--hard/) { print "care\tthrows away every change you have not committed"; exit }
+    if (l ~ /git +clean [^;&|]*-[a-zA-Z]*f/) { print "care\tdeletes every file git does not track: new work can be lost"; exit }
+    if (l ~ /git +push [^;&|]*(--force|-f[ ;&|)])/) { print "care\toverwrites the history on the server: other peoples commits can be lost"; exit }
+    if (l ~ /[ ;&|(]find [^;&|]*-delete/) { print "care\tdeletes every file it finds, without asking"; exit }
+    if (l ~ /(iptables|ip6tables|nft) +(-F|--flush|flush)/ || l ~ /ufw +(disable|reset)/) { print "care\tremoves the firewall rules: the machine is left open"; exit }
+    if (l ~ /[ ;&|(](fdisk|gdisk|parted|sfdisk) /) { print "care\tedits disk partitions: one mistake erases a drive"; exit }
+    if (l ~ /[ ;&|(](shutdown|reboot|halt|poweroff)[ ;&|)]/) { print "care\tturns the computer off or restarts it"; exit }
+    if (l ~ /[ ;&|(]chmod [^;&|]*777/) { print "care\tlets anyone on the machine read, change and run it"; exit }
+  }'
+}
+danger_line() {  # command line → a red or yellow warning line, when it is risky
+  local d; d=$(danger "$*") || return 0
+  case $d in
+    skull*) printf '  %s%s💀 DANGER%s %s%s%s\n\n' "$R" "$BO" "$X" "$R" "${d#*$'\t'}" "$X" ;;
+    care*)  printf '  %s⚠ careful%s %s%s%s\n\n' "$A" "$X" "$F" "${d#*$'\t'}" "$X" ;;
+  esac
+}
 
 flagdoc() {  # flag manfile → one-line description from the man page
   awk -v f="$1" '
@@ -380,6 +444,7 @@ flagdoc() {  # flag manfile → one-line description from the man page
 
 explain() {  # command line → what each part does
   local line=$*
+  danger_line "$line"
   # keep each {{placeholder}} as one word, resolve {{[-a|--all]}} to -a
   line=$(printf '%s' "$line" | sed -E 's/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g' |
          awk '{ o = ""; inp = 0; n = length($0)
@@ -474,17 +539,19 @@ EOF
 }
 
 install_cmd() {  # tool → the command that installs it here (empty when unknown)
-  local t=$1 k
+  local t=$1 k n pk; pk=$(pkg_name "$t")
   if [ -n "$HB" ]; then
-    k=$(awk -F'\t' -v t="$t" '$1 == t { print $2; exit }' "$DATA/brew.txt" 2>/dev/null)
-    case $k in formula) echo "brew install $t"; return ;; cask) echo "brew install --cask $t"; return ;; esac
+    for n in "$t" "$pk"; do
+      k=$(awk -F'\t' -v t="$n" '$1 == t { print $2; exit }' "$DATA/brew.txt" 2>/dev/null)
+      case $k in formula) echo "brew install $n"; return ;; cask) echo "brew install --cask $n"; return ;; esac
+    done
   fi
-  if have apt-get; then echo "sudo apt install $t"
-  elif have dnf; then echo "sudo dnf install $t"
-  elif have pacman; then echo "sudo pacman -S $t"
-  elif have apk; then echo "sudo apk add $t"
-  elif have zypper; then echo "sudo zypper install $t"
-  elif pkginfo "$t" >/dev/null; then echo "sudo apt install $t   # on Kali / Debian / Ubuntu"
+  if have apt-get; then echo "sudo apt install $pk"
+  elif have dnf; then echo "sudo dnf install $pk"
+  elif have pacman; then echo "sudo pacman -S $pk"
+  elif have apk; then echo "sudo apk add $pk"
+  elif have zypper; then echo "sudo zypper install $pk"
+  elif pkg_direct "$pk" >/dev/null; then echo "sudo apt install $pk   # on Kali / Debian / Ubuntu"
   fi
 }
 
@@ -507,7 +574,8 @@ status_lines() {  # tool → installed / how to install, two short lines
   local t=$1 ic p
   if installed "$t"; then printf '%s● installed%s\n' "$G" "$X"; return; fi
   ic=$(install_cmd "$t"); p=$(platform_of "$t")
-  printf '%s○ not installed%s\n' "$A" "$X"
+  local pk; pk=$(pkg_name "$t")
+  printf '%s○ not installed%s%s\n' "$A" "$X" "$([ "$pk" != "$t" ] && printf '  %s(%s comes with the %s package)%s' "$D" "$t" "$pk" "$X")"
   if [ -n "$ic" ]; then printf '%sinstall:%s %s%s%s   %sctrl-y copies it%s\n' "$F" "$X" "$B" "$ic" "$X" "$D" "$X"
   elif [ "$PLAT" = osx ] && [ "$p" = linux ]; then printf '%slinux only — use it on kali, ubuntu or another linux%s\n' "$F" "$X"
   else printf '%sno package found — see its website%s\n' "$F" "$X"; fi
@@ -518,6 +586,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
   local q=$* pkgf=""
   [ -e "$CACHE/local.txt" ] || locals
   [ -s "$DATA/pkgs.search.tsv" ] && pkgf=$DATA/pkgs.search.tsv
+  local cmdf=""; [ -s "$DATA/commands.tsv" ] && cmdf=$DATA/commands.tsv
   cats > "$CACHE/cats.txt"
   awk -F'\t' -v q="$q" -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" '
     BEGIN {
@@ -592,7 +661,9 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
                                   if (nw > 0 && nq >= 2) { s = score($3, $1); if (s > 0 && (s >= need || ($1 in boost) && s >= 100)) keep("T\t" $1, s + 20 + bonus($1)) }
                                   next }
     FILENAME ~ /brew\.txt$/     { add($1); kind[$1] = $2; next }
+    FILENAME ~ /commands\.tsv$/ { if (nq == 1 && tolower($1) == ql) { acmd = $1; apkg = $2 } next }
     FILENAME ~ /pkgs\.search\.tsv$/ {
+      if (apkg != "" && $1 == apkg) adesc = $3
       if (only != "" || ql == "" || $1 in seen) next
       ln = tolower($1); sc = 0
       if (ln == ql || ln == dash) sc = 1000
@@ -650,6 +721,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
         else if (nq == 1 && index(ln, ql)) r2[++a2] = n
         else if (nq == 1 && length(ql) >= 3 && index(tolower(desc[n]), ql)) r3[++a3] = n }
       for (i = 1; i <= a0; i++) { row(r0[i]); shown[r0[i]] = 1 }
+      if (acmd != "" && !(acmd in shown)) { prow(acmd, (adesc != "" ? adesc " " : "") D "(in " apkg ")" X); shown[acmd] = 1 }
       for (i = 1; i <= ntop; i++) { split(top[i], z, "\t")                 # exact package name: right after exact tools
         if (z[1] == "P" && (tolower(z[2]) == ql || tolower(z[2]) == dash) && !(z[2] in shown)) { prow(z[2], z[3]); shown[z[2]] = 1 } }
       for (i = 1; i <= ntop; i++) for (j = i + 1; j <= ntop; j++) if (tsc[j] > tsc[i]) { t = top[i]; top[i] = top[j]; top[j] = t; t = tsc[i]; tsc[i] = tsc[j]; tsc[j] = t }
@@ -667,7 +739,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
         else if (z[1] == "P" && !(z[2] in shown)) { prow(z[2], z[3]); shown[z[2]] = 1 }
       }
       for (i = 1; i <= a3 && i <= 60; i++) row(r3[i])
-    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${HB:+"$DATA/brew.txt"} ${pkgf:+"$pkgf"} "$DATA/examples.tsv" 2>/dev/null
+    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${HB:+"$DATA/brew.txt"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$DATA/examples.tsv" 2>/dev/null
 }
 
 cat_tools() {  # category key → its rows (only tools this system knows)
@@ -722,6 +794,143 @@ copy() {  # kind data… → copy, print one line for the footer
   if printf '%s' "$v" | clip; then printf '✓ copied   %s' "$v"; else printf 'no clipboard tool (pbcopy, wl-copy, xclip) — %s' "$v"; fi
 }
 
+# ---------------------------------------------------------------- saved commands and history
+save() {  # kind tool command → ★ in saved.tsv; prints one line for the footer
+  local k=$1 t=$2 c=$3 d
+  case $k in E) ;; X) c=$t; t=${c%% *} ;; *) printf 'pick a command to save (an example, or a line to explain)'; return ;; esac
+  [ -z "$c" ] && { printf 'nothing to save here'; return; }
+  if [ -s "$DATA/saved.tsv" ] && awk -F'\t' -v c="$c" '$3 == c { f = 1 } END { exit !f }' "$DATA/saved.tsv"; then
+    printf '★ already saved   manual saved shows them'; return
+  fi
+  d=$(awk -F'\t' -v t="$t" -v c="$c" '$1 == t && $3 == c { print $2; exit }' "$DATA/examples.tsv")
+  printf '%s\t%s\t%s\n' "$t" "${d:-$t}" "$c" >> "$DATA/saved.tsv"
+  printf '★ saved   manual saved shows it'
+}
+unsave() {  # command → removed from saved, else from history
+  local f
+  for f in saved.tsv history.tsv; do
+    [ -s "$DATA/$f" ] || continue
+    if awk -F'\t' -v c="$1" '$3 == c { f = 1 } END { exit !f }' "$DATA/$f"; then
+      awk -F'\t' -v c="$1" '$3 != c' "$DATA/$f" > "$DATA/$f.tmp" && mv "$DATA/$f.tmp" "$DATA/$f"; return
+    fi
+  done
+}
+saved_rows() {  # ★ saved first, then ↺ the commands used lately (newest first, each once)
+  [ -s "$DATA/saved.tsv" ] && awk -F'\t' -v A="$A" -v F="$F" -v X="$X" '
+    { printf "%s★%s %s%s%s\n  %s\tE\t%s\t%s\0", A, X, F, $2, X, $3, $1, $3 }' "$DATA/saved.tsv"
+  [ -s "$DATA/history.tsv" ] && awk -F'\t' '{ l[NR] = $0 } END { for (i = NR; i >= 1; i--) print l[i] }' "$DATA/history.tsv" |
+    awk -F'\t' -v S="$DATA/saved.tsv" -v D="$D" -v X="$X" '
+      BEGIN { while ((getline l < S) > 0) { split(l, a, "\t"); sv[a[3]] = 1 } }
+      !($3 in seen) && !($3 in sv) { seen[$3] = 1; if (++n > 200) exit
+        printf "%s↺%s %s\tE\t%s\t%s\0", D, X, $3, $2, $3 }'
+  return 0
+}
+saved_page() {
+  ensure
+  if [ ! -t 1 ]; then
+    [ -s "$DATA/saved.tsv" ] && awk -F'\t' '{ print $3 "\t# " $2 }' "$DATA/saved.tsv"
+    return 0
+  fi
+  pick_fzf
+  if [ -z "$(saved_rows | head -c 1)" ]; then
+    printf '\n  %snothing saved yet. in the search box or on a tool page, ctrl-s saves a command;%s\n' "$F" "$X"
+    printf '  %scommands you fill in and use show up here too.%s\n\n' "$F" "$X"; return 0
+  fi
+  local sel foot='enter use   ctrl-y copy   ctrl-s save   ctrl-d delete   esc quit'
+  sel=$(saved_rows | "$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line \
+          --input-label=' saved · used lately ' --list-label=' ★ saved   ↺ used lately ' --preview-label=' what each part means ' \
+          --ghost='filter…' --footer="$foot" \
+          --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})+reload('$SELF' __savedrows)" \
+          --bind="ctrl-d:execute-silent('$SELF' __unsave {4})+reload('$SELF' __savedrows)" --bind="focus:change-footer($foot)" \
+          --preview="'$SELF' __preview {2} {3} {4}" --preview-window='down,45%,wrap') || return 0
+  clear; use "$(printf '%s' "$sel" | tail -1 | cut -f4)" "$(printf '%s' "$sel" | tail -1 | cut -f3)"
+}
+
+# ---------------------------------------------------------------- the shell: last command, completion
+last_cmd() {  # the newest command in this shell's history that is not manual itself
+  local f sh=${MANUAL_SHELL:-${SHELL##*/}}
+  case $sh in
+    fish) f=${XDG_DATA_HOME:-$HOME/.local/share}/fish/fish_history
+          [ -r "$f" ] || return 1
+          awk '/^- cmd: / { c = substr($0, 8); gsub(/\\n/, " ", c); if (c !~ /^[ ]*manual( |$)/) last = c } END { if (last == "") exit 1; print last }' "$f"; return ;;
+    zsh)  f=${HISTFILE:-${ZDOTDIR:-$HOME}/.zsh_history} ;;
+    *)    f=${HISTFILE:-$HOME/.bash_history} ;;
+  esac
+  [ -r "$f" ] || return 1
+  tail -n 500 "$f" | LC_ALL=C awk '
+    { line = $0; if (!cont) { sub(/^: [0-9]+:[0-9]+;/, "", line); cur = line } else cur = cur " " line
+      cont = (line ~ /\\$/); if (cont) { sub(/[ ]*\\$/, "", cur); next }
+      if (cur ~ /^#[0-9]+$/ || cur ~ /^[ \t]*$/ || cur ~ /^[ \t]*manual( |$)/) next
+      last = cur }
+    END { if (last == "") exit 1; print last }'
+}
+last_page() {
+  ensure
+  local c; c=$(last_cmd) || {
+    printf '\n  %sno command found in your shell history yet.%s\n' "$F" "$X"
+    printf '  %sbash saves history when the terminal closes: add  %sPROMPT_COMMAND="history -a"%s  to ~/.bashrc to save it right away.%s\n\n' "$F" "$B" "$F" "$X"
+    return 1; }
+  printf '\n  %s%s%s\n\n' "$BO$B" "$c" "$X"; explain "$c"; printf '\n'
+  printf '  %snot the one you meant? your shell may save history only when it closes:%s\n' "$D" "$X"
+  printf '  %szsh: setopt INC_APPEND_HISTORY · bash: PROMPT_COMMAND="history -a"%s\n\n' "$D" "$X"
+}
+
+names() {  # every tool name, for tab completion
+  { cut -f1 "$DATA/tools.tsv" 2>/dev/null; cat "$CACHE/local.txt" 2>/dev/null; } | LC_ALL=C sort -u
+}
+completion() {
+  case ${1:-${SHELL##*/}} in
+    zsh) cat <<'ZSH'
+#compdef manual
+# manual — zsh completion
+_manual() {
+  if (( CURRENT == 2 )); then
+    local -a subs tools
+    subs=('explain:what every part of a command does' 'how:search with a question' 'last:explain your last command'
+          'saved:your saved commands' 'update:refresh the offline data' 'completion:tab completion script')
+    tools=(${(f)"$(command manual __names 2>/dev/null)"})
+    _describe -t commands 'manual' subs; compadd -a tools
+  elif [[ $words[2] == (explain|-e) ]]; then
+    words=(${words[3,-1]}); (( CURRENT -= 2 )); _normal
+  elif [[ $words[2] == completion ]]; then
+    compadd zsh bash fish
+  fi
+}
+if [ "${funcstack[1]}" = _manual ]; then _manual "$@"; else compdef _manual manual; fi
+ZSH
+    ;;
+    bash) cat <<'BASH'
+# manual — bash completion
+_manual() {
+  local cur=${COMP_WORDS[COMP_CWORD]}
+  if [ "$COMP_CWORD" -eq 1 ]; then
+    COMPREPLY=($(compgen -W "explain how last saved update completion $(command manual __names 2>/dev/null)" -- "$cur"))
+  elif [ "${COMP_WORDS[1]}" = explain ] || [ "${COMP_WORDS[1]}" = -e ]; then
+    if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -c -- "$cur")); else COMPREPLY=($(compgen -f -- "$cur")); fi
+  elif [ "${COMP_WORDS[1]}" = completion ]; then COMPREPLY=($(compgen -W "zsh bash fish" -- "$cur"))
+  fi
+}
+complete -o default -F _manual manual
+BASH
+    ;;
+    fish) cat <<'FISH'
+# manual — fish completion
+complete -c manual -f
+complete -c manual -n '__fish_use_subcommand' -a 'explain' -d 'what every part of a command does'
+complete -c manual -n '__fish_use_subcommand' -a 'how' -d 'search with a question'
+complete -c manual -n '__fish_use_subcommand' -a 'last' -d 'explain your last command'
+complete -c manual -n '__fish_use_subcommand' -a 'saved' -d 'your saved commands'
+complete -c manual -n '__fish_use_subcommand' -a 'update' -d 'refresh the offline data'
+complete -c manual -n '__fish_use_subcommand' -a 'completion' -d 'tab completion script'
+complete -c manual -n '__fish_use_subcommand' -a '(command manual __names 2>/dev/null)'
+complete -c manual -n '__fish_seen_subcommand_from explain' -a '(__fish_complete_subcommand --fcs-skip=2)'
+complete -c manual -n '__fish_seen_subcommand_from completion' -a 'zsh bash fish'
+FISH
+    ;;
+    *) die "usage: manual completion zsh|bash|fish" ;;
+  esac
+}
+
 # ---------------------------------------------------------------- actions
 clip() {
   if have pbcopy; then pbcopy; elif have wl-copy; then wl-copy; elif have xclip; then xclip -selection clipboard
@@ -749,7 +958,8 @@ use() {  # tldr command [tool] → ask for each value → copy → optionally ru
   explain "$cmd"
   printf '\n'
   printf '%s' "$cmd" | clip && printf '  %scopied — paste it anywhere with Cmd+V / Ctrl+Shift+V%s\n' "$G" "$X"
-  local a ok='y|Y|yes'
+  printf '%s\t%s\t%s\n' "$(date +%s)" "$tool" "$cmd" >> "$DATA/history.tsv"
+  local a ok='y|Y|yes' dz; dz=$(danger "$cmd")
   if is_red "$tool"; then
     printf '  %s%s%s\n' "$R" "$WARN" "$X"
     printf '  %sto run it, type "authorized" (you own the target or have written permission), anything else cancels:%s ' "$A" "$X"
@@ -759,6 +969,10 @@ use() {  # tldr command [tool] → ask for each value → copy → optionally ru
   fi
   IFS= read -r a </dev/tty
   eval "case \$a in $ok) a=run ;; esac"
+  if [ "$a" = run ] && [ "${dz%%$'\t'*}" = skull ]; then
+    printf '  %s%s💀 this one cannot be undone.%s %stype "i am sure" to run it anyway:%s ' "$R" "$BO" "$X" "$A" "$X"
+    IFS= read -r a </dev/tty; [ "$a" = "i am sure" ] && a=run || a=""
+  fi
   case $a in
     run) printf '\n'; "${SHELL:-/bin/sh}" -c "$cmd"; printf '\n  %sexit %s%s\n' "$D" "$?" "$X" ;;
   esac
@@ -769,8 +983,8 @@ FZF_LOOK=(--ansi --layout=reverse --height=100% --info=inline-right --no-scrollb
   "${FZF_COLORS[@]}"
   --delimiter=$'\t' --with-nth=1)
 
-FOOT_HOME='enter open   ctrl-y copy   esc quit'
-FOOT_PAGE='enter use this   ctrl-y copy   esc back'
+FOOT_HOME='enter open   ctrl-y copy   ctrl-s save   esc quit'
+FOOT_PAGE='enter use this   ctrl-y copy   ctrl-s save   esc back'
 
 tool_page() {  # interactive page for one tool; returns when the user presses Esc
   local t=$1 info d h hdr sel ic
@@ -794,7 +1008,8 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
     sel=$("$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line --header="$hdr" --header-first \
             --input-label=" $t " --list-label=' examples · pick one to fill it in ' --preview-label=' what each part means ' \
             --ghost='filter the examples…' --footer="$FOOT_PAGE" \
-            --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="focus:change-footer($FOOT_PAGE)" \
+            --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})" \
+            --bind="focus:change-footer($FOOT_PAGE)" \
             --preview="'$SELF' __preview {2} {3} {4}" --preview-window='down,45%,wrap' \
             < "$CACHE/page.rows") || return 0
     local k v w; k=$(printf '%s' "$sel" | tail -1 | cut -f2); v=$(printf '%s' "$sel" | tail -1 | cut -f3); w=$(printf '%s' "$sel" | tail -1 | cut -f4)
@@ -841,7 +1056,8 @@ home() {  # the search box
             --ghost='type a tool, or ask: how to scan open ports' --footer="$FOOT_HOME" \
             --bind="start:reload:'$SELF' __search {q}" \
             --bind="change:first+reload:sleep 0.05; '$SELF' __search {q}" \
-            --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="focus:change-footer($FOOT_HOME)" \
+            --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})" \
+            --bind="focus:change-footer($FOOT_HOME)" \
             --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,55%,wrap')
     [ $? = 130 ] && exit 0
     q=$(printf '%s\n' "$out" | head -1); sel=$(printf '%s\n' "$out" | sed -n 2p)
@@ -875,6 +1091,13 @@ case $1 in
   __search)  shift; search "$*" ;;
   __preview) shift; preview "$@" ;;
   __copy)    shift; copy "$@" ;;
+  __save)    shift; save "$@" ;;
+  __unsave)  shift; unsave "$*" ;;
+  __savedrows) saved_rows ;;
+  __names)   names ;;
+  last)      last_page ;;
+  saved|history) saved_page ;;
+  completion) shift; completion "$@" ;;
   update)    update ;;
   explain|-e) shift; ensure; [ $# -gt 0 ] || die "usage: manual explain <command>"; printf '\n'; explain "$*"; printf '\n' ;;
   how|-q)    shift; home "$*" ;;

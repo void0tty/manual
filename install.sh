@@ -1,7 +1,7 @@
 #!/bin/sh
 # manual installer — macOS, Linux (Ubuntu, Debian, Kali, Fedora, Arch…), WSL, BSD
 #   curl -fsSL https://raw.githubusercontent.com/void0tty/manual/main/install.sh | sh
-# uninstall:  rm ~/.local/bin/manual && rm -rf ~/.local/share/manual ~/.cache/manual
+# uninstall:  rm ~/.local/bin/manual && rm -rf ~/.local/share/manual ~/.cache/manual  (and the "# manual" lines in your shell rc)
 set -eu
 
 REPO=${MANUAL_REPO:-void0tty/manual}
@@ -9,6 +9,7 @@ BIN=${MANUAL_BIN:-$HOME/.local/bin}
 URL=${MANUAL_URL:-https://raw.githubusercontent.com/$REPO/main/manual}
 
 say()  { printf '  %s\n' "$*"; }
+# shellcheck disable=SC2088  # a literal ~ for display
 short() { case $1 in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }   # /Users/x/.zshrc → ~/.zshrc
 fail() { printf '  manual: %s\n' "$*" >&2; exit 1; }
 
@@ -42,6 +43,7 @@ case ":$PATH:" in
       *)      rc=$HOME/.bashrc ;;
     esac
     if [ -n "${rc:-}" ] && ! grep -qs "$BIN" "$rc"; then
+      # shellcheck disable=SC2016  # $PATH stays literal in the rc file
       printf '\n# manual\nexport PATH="%s:$PATH"\n' "$BIN" >> "$rc"
       say "added $(short "$BIN") to PATH in $(short "$rc")"
     fi
@@ -50,6 +52,31 @@ case ":$PATH:" in
 esac
 
 "$BIN/manual" update || fail "could not download the pages"
+
+# tab completion: manual ta<Tab> → tar, tail, tac      (MANUAL_NO_COMPLETION=1 skips this)
+if [ -z "${MANUAL_NO_COMPLETION:-}" ]; then
+  DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}; mkdir -p "$DATA"
+  rel=$DATA
+  # shellcheck disable=SC2016  # $HOME stays literal in the rc file, so it still works if the home folder moves
+  case $DATA in "$HOME"/*) rel='$HOME'/${DATA#"$HOME"/} ;; esac
+  case ${SHELL:-} in
+    */zsh)
+      # shellcheck disable=SC2016  # zsh code, written as is
+      { printf '(( $+functions[compdef] )) || { autoload -Uz compinit && compinit -i; }\n'; "$BIN/manual" completion zsh; } > "$DATA/completion.zsh"
+      crc=$HOME/.zshrc; cline="[ -r \"$rel/completion.zsh\" ] && source \"$rel/completion.zsh\"" ;;
+    */bash)
+      "$BIN/manual" completion bash > "$DATA/completion.bash"
+      crc=$HOME/.bashrc; cline="[ -r \"$rel/completion.bash\" ] && source \"$rel/completion.bash\"" ;;
+    */fish)
+      mkdir -p "$HOME/.config/fish/completions"; "$BIN/manual" completion fish > "$HOME/.config/fish/completions/manual.fish"
+      crc="" ;;
+    *) crc="" ;;
+  esac
+  if [ -n "${crc:-}" ] && ! grep -qs "manual/completion" "$crc"; then
+    printf '\n# manual: tab completion\n%s\n' "$cline" >> "$crc"
+    say "tab completion added to $(short "$crc")"
+  fi
+fi
 
 printf '\n'
 say "done. type:  manual"
