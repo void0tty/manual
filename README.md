@@ -13,17 +13,24 @@ Works on macOS, Linux (Ubuntu, Debian, Kali, Fedora, Arch…), WSL and BSD, in a
 
 ## What it does
 
+**Every tool, any team.** The offline index has 7,500+ tldr pages (33,000 examples), every package
+in the Kali/Debian universe (72,000+), every Homebrew formula and app (~16,000), and every command
+already on your machine. Each tool has a description, homepage and install command. A tool that
+isn't indexed is still looked up live (Homebrew, cheat.sh, Arch/Debian man pages).
+
 **Ask in plain words.** You don't need to know the tool's name.
 
 ```
 manual › how to compress a folder
   zip        › Add files/directories to a specific archive
-  tar        › Create a gzipped archive and write it to a file
-manual › find large files
-  find       › Find files matching a given size range
+manual › find hidden directories on a website
+  gobuster     Brute-forces hidden paths on web servers and more.
+manual › read file metadata
+  exiftool     Read and write meta information in files.
 ```
 
-**Every part of a command, explained.** This comes from the real man pages on your machine:
+**Every part of a command, explained.** The explanations come from man pages: yours, or fetched
+from Arch Linux or Debian when the tool isn't installed yet.
 
 ```
 $ manual explain tar -xzvf backup.tar.gz -C ~/out
@@ -37,50 +44,38 @@ $ manual explain tar -xzvf backup.tar.gz -C ~/out
   -C                       … change directories after opening the archive but before extracting …
 ```
 
-It also reads pipes, redirects and `sudo`: `manual explain 'ps aux | grep node > out.txt'`.
-Subcommands work too: `manual explain git commit --amend`.
+It also explains pipes, redirects and `sudo` (`manual explain 'ps aux | grep node > out.txt'`) and
+subcommands (`manual explain git commit --amend`).
 
 **Fill in an example, then run it.** Pick an example and type your own values into the blue parts.
-Tab completes file names. The finished command is explained and copied to the clipboard, and
-`manual` asks whether to run it now.
+Tab completes file names. `manual` explains the finished command, copies it to the clipboard, and
+asks whether to run it now.
 
-**Red, blue and white team, plus everyday work.** Open the box and browse by category:
-recon & OSINT, web attacks, passwords & hashes, exploits, Windows & Active Directory, wireless,
-shells & pivoting · network monitoring, logs & detection, forensics, malware analysis · audit &
-hardening · files, text, system, network, development. Each category shows how many of its
-tools you already have.
+**Browse by team.**
+- **Red team:** recon & OSINT, web attacks, passwords & hashes, exploits, Windows & Active Directory,
+  wireless, shells & pivoting
+- **Blue team:** network monitoring, logs & detection, incident response, forensics, malware analysis
+- **White team:** audit & compliance, hardening & firewalls, vulnerability & code scanning,
+  encryption & secrets
+- **Everyday:** files, text, system, network, development
 
-```
-manual › crack password hash
-▸ red team · passwords & hashes   9 tools, 0 installed
-› john       Crack password hashes
-› hashcat    …
-manual › find hidden directories on a website
-○ gobuster   Brute-forces hidden paths on web servers
-```
+Each category shows how many of its tools you already have.
+
+**Attack tools are marked.** A red `⚠` marks red team tools and any package whose description shows
+it is an attack tool. Their pages say *only use it on systems you own or have written permission to
+test*. Before `manual` runs one of their commands, you have to type `authorized`.
 
 **See at a glance what you have.** `●` installed, `○` not installed. A missing tool shows the exact
-command that installs it on your system (brew, apt, dnf, pacman, apk), and **Ctrl+Y** copies it.
+command that installs it (brew, apt, dnf, pacman, apk), and installing always asks first.
 
 **Quick copy.** **Ctrl+Y** copies whatever is highlighted: an example command, or an install command.
 
-**Every option, A–Z, even before you install.** If there's no man page on your machine, it is
-fetched from Arch Linux or Debian, so `explain` and the full reference work for tools you don't
-have yet.
+**Each tool's page has** simple examples, more examples (cheat.sh), every option A–Z (man page),
+its website, and an install command when the tool is missing.
 
-**Every tool.** That covers 7,500+ offline pages (33,000 examples, all platforms), every Homebrew formula and app (~16,000), and
-every command already on your machine. Installed tools show a green dot. A tool you don't have
-yet shows its install command.
-
-**Each tool's page has:**
-- simple examples
-- more examples (from cheat.sh)
-- every option, A–Z (from the man page)
-- its website
-- an install command, when the tool is missing
-
-**Fast and offline.** The pages download once (~3.5 MB) and searching is instant. Online sources
-are cached for 7 days.
+**Fast, and fine offline.** The data downloads once (~25 MB, ~45 MB on disk) and searching takes
+well under a second. Online lookups are cached for 7 days. When you're offline, `manual` keeps
+working from what it has and retries the online sources when you're back.
 
 ## Use
 
@@ -88,17 +83,17 @@ are cached for 7 days.
 |---|---|
 | `manual` | the search box |
 | `manual tar` · `manual git commit` | a tool's page |
-| `manual how rename many files` | open the box with a question |
-| `manual explain <command>` | what every part does |
-| `manual update` | refresh the offline pages |
+| `manual how rename many files` | the search box, opened with a question |
+| `manual explain <command>` | what every part of a command does |
+| `manual update` | refresh the offline data |
 
 In the box: **Enter** opens · **Ctrl+Y** copies · **Esc** goes back.
 
 ## Requirements
 
-`bash`, `curl`, `unzip`, `awk`, `tar` (already on almost every system). `man` is needed for
-explanations. `fzf` 0.65+ is used for the search box: if yours is missing or older, `manual`
-downloads its own copy into `~/.local/share/manual/bin`.
+`bash`, `curl`, `unzip`, `gzip`, `awk`, `tar` (already on almost every system). `man` is needed for
+explanations. The search box uses `fzf` 0.65+: if yours is missing or older, `manual` downloads its
+own copy into `~/.local/share/manual/bin`.
 
 ## Uninstall
 
@@ -109,7 +104,8 @@ rm ~/.local/bin/manual && rm -rf ~/.local/share/manual ~/.cache/manual
 ## Credits
 
 Examples: [tldr-pages](https://github.com/tldr-pages/tldr) (CC BY 4.0) and [cheat.sh](https://cheat.sh).
-Tool info: [Homebrew](https://formulae.brew.sh). Search box: [fzf](https://github.com/junegunn/fzf).
-Explanations: your system's man pages.
+Tool info: the [Kali](https://www.kali.org) package index and [Homebrew](https://formulae.brew.sh).
+Man pages: your system, [Arch Linux](https://man.archlinux.org) and [Debian](https://manpages.debian.org).
+Search box: [fzf](https://github.com/junegunn/fzf).
 
 MIT License.

@@ -12,7 +12,7 @@ say()  { printf '  %s\n' "$*"; }
 fail() { printf '  manual: %s\n' "$*" >&2; exit 1; }
 
 missing=""
-for c in bash curl unzip awk tar; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
+for c in bash curl unzip gzip awk tar; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
 if [ -n "$missing" ]; then
   hint="install:$missing"
   command -v apt-get >/dev/null 2>&1 && hint="sudo apt-get install -y$missing"
