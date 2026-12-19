@@ -32,6 +32,22 @@ jobs:
             for t in $tools; do case $got in *" $t "*) ;; *) echo "::error::$k does not list $t"; bad=1 ;; esac; done
           done < <(cats)
           exit $bad
+      - name: the fast engine gives the same rows and pages as the awk one
+        run: |
+          test -s "$HOME/.local/share/manual/ix/stamp"      # update built the index
+          command -v gawk >/dev/null || { if command -v brew >/dev/null; then brew install gawk; else sudo apt-get install -y gawk; fi; }
+          mkdir -p "$RUNNER_TEMP/gawk" && ln -sf "$(command -v gawk)" "$RUNNER_TEMP/gawk/awk"   # counts characters, as the engine does
+          bad=0
+          for q in "" n nm nmap gobuster "scan ports" "how to compress a folder" "red team" file port "crack wifi password" \
+                   tar msfconsole "find big files" docker git "blue team" forensics wifi "reverse shell"; do
+            a=$(PATH="$RUNNER_TEMP/gawk:$PATH" MANUAL_ENGINE=awk ./manual __search "$q" | cksum); b=$(./manual __search "$q" | cksum)
+            [ "$a" = "$b" ] || { echo "::error::search '$q' differs"; bad=1; }
+          done
+          for t in nmap kerbrute hayabusa msfconsole searchsploit tar sqlmap ripgrep 7z zzzz-none; do
+            a=$(MANUAL_ENGINE=awk ./manual tool "$t" 2>&1 | cksum); b=$(./manual tool "$t" 2>&1 | cksum)
+            [ "$a" = "$b" ] || { echo "::error::page of $t differs"; bad=1; }
+          done
+          exit $bad
       - name: tools no package index has
         run: |
           ./manual tool kerbrute | grep -q "go install github.com/ropnop/kerbrute"

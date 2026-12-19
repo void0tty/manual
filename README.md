@@ -105,8 +105,9 @@ sets it up; or add `manual completion zsh` (or `bash`, `fish`) to your shell you
 **Each tool's page has** simple examples, more examples (cheat.sh), every option A–Z (man page),
 its website, and an install command when the tool is missing.
 
-**Fast, and fine offline.** The data downloads once (~25 MB, ~45 MB on disk) and searching takes
-well under a second. Online lookups are cached for 7 days. When you're offline, `manual` keeps
+**Instant, and fine offline.** The data downloads once (~25 MB, ~75 MB on disk with its search
+index). Each key you type updates the results in about 15 ms, and a tool's page opens at once:
+anything that has to come from the internet joins the page when it arrives. Online lookups are cached for 7 days. When you're offline, `manual` keeps
 working from what it has and retries the online sources when you're back.
 
 ## Use
@@ -162,7 +163,8 @@ Output into a file or a pipe has no colour codes. On a narrow terminal the detai
 ## Requirements
 
 `bash`, `curl`, `unzip`, `gzip`, `awk`, `tar` (already on almost every system). `man` is needed for
-explanations. The search box uses `fzf` 0.65+: if yours is missing or older, `manual` downloads its
+explanations. `perl` (also on almost every system) makes the search instant; without it the same
+results come from `awk`, more slowly. The search box uses `fzf` 0.65+: if yours is missing or older, `manual` downloads its
 own copy into `~/.local/share/manual/bin`.
 
 ## Uninstall

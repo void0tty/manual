@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+- Instant: each key updates the results in ~15 ms, down from 130–440 ms. A search index is built once per update; the results are the same, row for row
+- A tool's page opens at once, even when its man page has to come from the internet: those rows join the page when they arrive
+- The details pane, Enter and Esc are 2–4× faster
+- Category rows line up with the tool rows on every system (macOS's awk was off by one column)
+- Without perl, everything works as before, from awk
+
 ## 1.7.1
 
 - On Linux, every category lists all its tools: shodan, semgrep, tfsec, kubescape and others now show how to install them without Homebrew

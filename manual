@@ -2,14 +2,18 @@
 # manual — one search box for every command-line tool.
 # run  manual --help  for everything it does.   https://github.com/void0tty/manual   MIT
 # tldr pages: CC BY 4.0
-VERSION=1.7.1
+VERSION=1.8.0
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/manual
-mkdir -p "$DATA" "$CACHE/net" "$CACHE/man"
-SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
-case $(uname -s) in Darwin) PLAT=osx ;; FreeBSD) PLAT=freebsd ;; OpenBSD) PLAT=openbsd ;; NetBSD) PLAT=netbsd ;; *) PLAT=linux ;; esac
+[ -d "$DATA" ] && [ -d "$CACHE/net" ] && [ -d "$CACHE/man" ] || mkdir -p "$DATA" "$CACHE/net" "$CACHE/man"
+if [ -n "${MANUAL__INNER:-}" ] && [ -n "${MANUAL__SELF:-}" ] && [ -n "${MANUAL__PLAT:-}" ]; then   # a helper of the search box
+  SELF=$MANUAL__SELF PLAT=$MANUAL__PLAT
+else
+  SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  case $(uname -s) in Darwin) PLAT=osx ;; FreeBSD) PLAT=freebsd ;; OpenBSD) PLAT=openbsd ;; NetBSD) PLAT=netbsd ;; *) PLAT=linux ;; esac
+fi
 PAGES=$DATA/pages
 ZIP_URL=https://github.com/tldr-pages/tldr/releases/latest/download/tldr-pages.en.zip
 PKG_URL=${MANUAL_PKG_URL:-https://http.kali.org/kali/dists/kali-rolling/main/binary-amd64/Packages.gz}
@@ -77,7 +81,7 @@ if [ -z "${MANUAL__INNER:-}" ]; then
   OUT_TTY=0; [ -t 1 ] && OUT_TTY=1
   DEPTH=$(color_depth); THEME=dark
   [ "$DEPTH" != none ] && case ${1:-} in __*) ;; *) THEME=$(term_theme) ;; esac
-  export MANUAL__INNER=1 MANUAL__DEPTH=$DEPTH MANUAL__THEME=$THEME
+  export MANUAL__INNER=1 MANUAL__DEPTH=$DEPTH MANUAL__THEME=$THEME MANUAL__SELF=$SELF MANUAL__PLAT=$PLAT
 else
   DEPTH=${MANUAL__DEPTH:-truecolor} THEME=${MANUAL__THEME:-dark}
 fi
@@ -204,6 +208,7 @@ update() {
   fi
   pkg_index
   cmd_index
+  ix_build || true
   printf '%s  %s tldr pages · %s examples · %s packages ready%s\n' "$G" "$(wc -l < "$DATA/tools.tsv" | tr -d ' ')" \
     "$(wc -l < "$DATA/examples.tsv" | tr -d ' ')" "$([ -s "$DATA/pkgs.tsv" ] && wc -l < "$DATA/pkgs.tsv" | tr -d ' ' || echo 0)" "$X" >&2
 }
@@ -293,8 +298,11 @@ pick_fzf() {
   FZF=$DATA/bin/fzf
   [ -x "$FZF" ] && return
   if have fzf; then
+    local p ok=$CACHE/fzf.ok; p=$(command -v fzf)
+    # checked before, and the binary has not changed since
+    [ -e "$ok" ] && [ "$ok" -nt "$p" ] && [ "$(cat "$ok")" = "$p" ] && { FZF=$p; return; }
     local v; v=$(fzf --version 2>/dev/null | awk '{ split($1, a, "."); print a[1] * 1000 + a[2] }')
-    [ "${v:-0}" -ge 65 ] && { FZF=$(command -v fzf); return; }
+    [ "${v:-0}" -ge 65 ] && { FZF=$p; printf '%s\n' "$p" > "$ok"; return; }
   fi
   local os arch url tmp
   case $(uname -s) in Darwin) os=darwin ;; Linux) os=linux ;; FreeBSD) os=freebsd ;; OpenBSD) os=openbsd ;; *) die "install fzf 0.65 or newer" ;; esac
@@ -396,6 +404,28 @@ cmd_color() {  # tldr command → colored ({{[-a|--all]}} → -a, {{value}} → 
   sed -E "s/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g; s/\{\{([^}]*)\}\}/${S}\1${B}/g; s/^/${B}/; s/\$/${X}/"
 }
 desc_color() { sed -E "s/\[([a-zA-Z])\]/${U}\1${NU}/g; s/^/${F}/; s/\$/${X}/"; }
+ex_rows() {  # "desc TAB command" lines → 3 lines each: desc_color of the desc, the command, cmd_color of it.
+             # one sed for every example, the fields cut as IFS=TAB read -r e c cuts them
+  local T=$'\t'
+  sed -E "s/^$T+//
+s/$T+\$//
+h
+s/$T.*//
+s/\[([a-zA-Z])\]/${U}\1${NU}/g; s/^/${F}/; s/\$/${X}/
+x
+/$T/!{
+s/.*//
+H
+H
+x
+b
+}
+s/^[^$T]*$T+//
+H
+s/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g; s/\{\{([^}]*)\}\}/${S}\1${B}/g; s/^/${B}/; s/\$/${X}/
+H
+x"
+}
 
 examples_of() {  # tool → desc TAB command  (tldr; cheat.sh when tldr has no page)
   local f; f=$(page_file "$1") && {
@@ -413,6 +443,9 @@ examples_of() {  # tool → desc TAB command  (tldr; cheat.sh when tldr has no p
 
 about() {  # tool → description line (tldr, else brew)
   local d
+  if fxm "$1"; then d=$FX_ABOUT
+    [ -z "$d" ] && [ -n "$FX_BK" ] && d=$(brewinfo "$1" | cut -f2)
+    printf '%s' "$d"; return; fi
   d=$(awk -F'\t' -v t="$1" '$1 == t { print $3; exit }' "$DATA/tools.tsv")
   [ -z "$d" ] && d=$(pkginfo "$1" | cut -f2)
   [ -z "$d" ] && d=$(brewinfo "$1" | cut -f2)
@@ -428,9 +461,11 @@ pkg_of() {  # command → the package that ships it (msfconsole → metasploit-f
   awk -F'\t' -v t="$1" '$1 == t { print $2; found = 1; exit } END { exit !found }' "$DATA/commands.tsv"
 }
 pkg_name() {  # tool → its package name: itself, or the package its command comes from
+  fxm "$1" && { printf '%s' "$FX_PKG"; return; }
   local p; if pkg_direct "$1" >/dev/null; then printf '%s' "$1"; elif p=$(pkg_of "$1"); then printf '%s' "$p"; else printf '%s' "$1"; fi
 }
 pkginfo() {  # name → section TAB description TAB homepage, from the package index (a command finds its package)
+  if fxm "$1"; then [ "$FX_IN" = 1 ] || return 1; printf '%s\t%s\t%s\n' "$FX_SEC" "$FX_PD" "$FX_PH"; return 0; fi
   local p; pkg_direct "$1" && return 0
   p=$(pkg_of "$1") && pkg_direct "$p"
 }
@@ -640,6 +675,7 @@ dependency-check|Find the libraries in a project that have known vulnerabilities
 EOF
 }
 extra() {  # name → its extras row
+  if fxm "$1"; then [ -n "$FX_EX" ] || return 1; printf '%s\n' "$FX_EX"; return 0; fi
   extras | awk -F'|' -v t="$1" '$1 == t { print; found = 1; exit } END { exit !found }'
 }
 
@@ -647,18 +683,23 @@ install_cmd() {  # tool → the command that installs it here (empty when unknow
   local t=$1 k n pk ex; pk=$(pkg_name "$t"); ex=$(extra "$t")
   if [ -n "$HB" ]; then
     for n in "$t" "$pk" $(printf '%s' "$ex" | cut -d'|' -f5); do
-      k=$(awk -F'\t' -v t="$n" '$1 == t { print $2; exit }' "$DATA/brew.txt" 2>/dev/null)
+      if fxm "$t" && [ "$n" = "$t" ]; then k=$FX_BK; elif fxm "$t" && [ "$n" = "$pk" ]; then k=$FX_PBK
+      else k=$(awk -F'\t' -v t="$n" '$1 == t { print $2; exit }' "$DATA/brew.txt" 2>/dev/null); fi
       case $k in formula) echo "brew install $n"; return ;; cask) echo "brew install --cask $n"; return ;; esac
     done
   fi
-  if [ -n "$ex" ] && ! { [ -s "$DATA/pkgs.tsv" ] && awk -F'\t' -v t="$pk" '$1 == t { f = 1; exit } END { exit !f }' "$DATA/pkgs.tsv"; }; then
+  local inpk inpp
+  if fxm "$t"; then inpk=$FX_PDIR inpp=$FX_PP; else
+    inpk=0; pkg_direct "$pk" >/dev/null && inpk=1
+    inpp=0; [ -s "$DATA/pkgs.tsv" ] && awk -F'\t' -v t="$pk" '$1 == t { f = 1; exit } END { exit !f }' "$DATA/pkgs.tsv" && inpp=1; fi
+  if [ -n "$ex" ] && [ "$inpp" != 1 ]; then
     ex=$(printf '%s' "$ex" | cut -d'|' -f4); case $ex in "download: "*) ;; *) echo "$ex" ;; esac   # a download is no command
   elif have apt-get; then echo "sudo apt install $pk"
   elif have dnf; then echo "sudo dnf install $pk"
   elif have pacman; then echo "sudo pacman -S $pk"
   elif have apk; then echo "sudo apk add $pk"
   elif have zypper; then echo "sudo zypper install $pk"
-  elif pkg_direct "$pk" >/dev/null; then echo "sudo apt install $pk   # on Kali / Debian / Ubuntu"
+  elif [ "$inpk" = 1 ]; then echo "sudo apt install $pk   # on Kali / Debian / Ubuntu"
   fi
 }
 
@@ -666,6 +707,7 @@ WARN="⚠ attack tool — only use it on systems you own or have written permiss
 OFFENSIVE='exploit|payload|shellcode|metasploit|brute.?forc|bruteforc| crack|cracker|wordlist|pentest|penetration test|vulnerab|backdoor|rootkit |keylog|poison|spoof|mitm|man-in-the-middle|sql injection|sqli |[^a-z]xss[^a-z]|phish|post-exploit|privilege escalat|lateral move|credential|reverse shell|deauth|wifi crack|hash cracker|offensive|red team|c2 framework|command and control'
 is_red() {  # attack tool? curated red list, or its description gives it away
   local t=$1 h
+  if fxm "$t" && { [ "$FX_RED" = 1 ] || [ -n "$FX_DESC$FX_PD" ] || [ -z "$FX_BK" ]; }; then [ "$FX_RED" = 1 ]; return; fi
   case $(cats | awk -F'|' -v t="$t" '{ n = split($4, a, " "); for (i = 1; i <= n; i++) if (a[i] == t) { if ($1 ~ /^red-/) r = 1; else if ($1 ~ /^(blue|white)-/) s = 1 } }
       END { print (r ? "red" : s ? "safe" : "") }') in
     red) return 0 ;; safe) return 1 ;;   # curated blue/white team tools are defensive, whatever their description says
@@ -675,7 +717,7 @@ is_red() {  # attack tool? curated red list, or its description gives it away
 }
 warn_line() { is_red "$1" && printf '%s%s%s\n' "$R" "$WARN" "$X"; return 0; }
 
-platform_of() { awk -F'\t' -v t="$1" '$1 == t { print $2; exit }' "$DATA/tools.tsv"; }
+platform_of() { fxm "$1" && { printf '%s\n' "$FX_PLAT"; return; }; awk -F'\t' -v t="$1" '$1 == t { print $2; exit }' "$DATA/tools.tsv"; }
 
 download_url() { extra "$1" | cut -d'|' -f4 | sed -n 's/^download: //p' | grep .; }  # tool → its release page, when that is the way to get it
 status_lines() {  # tool → installed / how to install, two short lines
@@ -691,18 +733,500 @@ status_lines() {  # tool → installed / how to install, two short lines
 }
 
 # ---------------------------------------------------------------- search
+# search vocabulary, shared by both search engines (the awk one and the perl one)
+M_STOP='how do does i to a an the in on of with my what is can for from and me using use way into all it this that which tool tools command get make want'
+M_GENERIC='find search show list display file director folder new specific given run create get see'
+M_CORE='tar zip unzip gzip find du df ls cp mv rm mkdir chmod chown kill pkill killall lsof ps top curl wget sed awk grep ssh scp rsync git ping ifconfig ipconfig dig nslookup netstat open cat less head tail sort uniq wc xargs ln touch diff date crontab brew apt pip npm docker ffmpeg nmap hydra john hashcat sqlmap gobuster ffuf nikto tcpdump tshark aircrack-ng msfconsole searchsploit netexec smbclient exiftool binwalk strings yara lynis ufw iptables'
+M_SYN=''
+M_SYN+="folder:folder|director;"
+M_SYN+="directory:director|folder;"
+M_SYN+="dir:director|folder;"
+M_SYN+="delete:remov|delet|eras;"
+M_SYN+="remove:remov|delet|eras;"
+M_SYN+="big:larg|big|size;"
+M_SYN+="large:larg|big|size;"
+M_SYN+="huge:larg|big|size;"
+M_SYN+="size:size|space|usage;"
+M_SYN+="space:size|space|usage;"
+M_SYN+="compres:compress|zip|archiv;"
+M_SYN+="compress:compress|zip|archiv;"
+M_SYN+="zip:zip|compress|archiv;"
+M_SYN+="archive:archiv|compress|tar;"
+M_SYN+="extract:extract|decompress|unpack|unzip;"
+M_SYN+="unzip:extract|decompress|unzip;"
+M_SYN+="show:show|display|list|print|view;"
+M_SYN+="display:show|display|list|print;"
+M_SYN+="list:list|show|display;"
+M_SYN+="see:show|display|list|view;"
+M_SYN+="view:view|show|display;"
+M_SYN+="search:search|find|match;"
+M_SYN+="find:find|search|match|discover;"
+M_SYN+="look:find|search|look;"
+M_SYN+="download:download|fetch|retriev;"
+M_SYN+="kill:kill|terminat|stop;"
+M_SYN+="stop:stop|kill|terminat;"
+M_SYN+="process:process;"
+M_SYN+="program:process|program|application;"
+M_SYN+="app:application|app|program;"
+M_SYN+="rename:renam|mov;"
+M_SYN+="move:mov|renam;"
+M_SYN+="copy:cop;"
+M_SYN+="disk:disk|drive|volume|partition;"
+M_SYN+="memory:memory|ram;"
+M_SYN+="ram:memory|ram;"
+M_SYN+="text:text|string|pattern;"
+M_SYN+="word:word|string|text;"
+M_SYN+="replace:replac|substitut;"
+M_SYN+="permission:permission|mode;"
+M_SYN+="photo:image|photo|picture;"
+M_SYN+="picture:image|photo|picture;"
+M_SYN+="image:image|picture;"
+M_SYN+="internet:network|connect|internet;"
+M_SYN+="network:network|connect;"
+M_SYN+="ip:ip address|ip|address;"
+M_SYN+="count:count|number;"
+M_SYN+="speed:speed|bandwidth|benchmark;"
+M_SYN+="scan:scan|discover|enumerat|probe;"
+M_SYN+="scann:scan|discover|enumerat;"
+M_SYN+="port:port;"
+M_SYN+="open:open|listen;"
+M_SYN+="host:host|target|machine;"
+M_SYN+="crack:crack|brute|recover|guess|attack;"
+M_SYN+="brute:brute|crack|guess|dictionary|wordlist;"
+M_SYN+="force:brute|force;"
+M_SYN+="hack:exploit|attack|crack|vulnerab|penetrat;"
+M_SYN+="password:password|credential|hash|login;"
+M_SYN+="hash:hash;"
+M_SYN+="login:login|credential|authenticat;"
+M_SYN+="wordlist:wordlist|dictionary;"
+M_SYN+="wifi:wireless|wi-fi|wifi|802.11|access point;"
+M_SYN+="wireles:wireless|wi-fi|wifi;"
+M_SYN+="handshake:handshake|wpa;"
+M_SYN+="subdomain:subdomain|dns;"
+M_SYN+="dns:dns|domain|subdomain;"
+M_SYN+="domain:domain|dns;"
+M_SYN+="vulnerability:vulnerab;"
+M_SYN+="vuln:vulnerab;"
+M_SYN+="exploit:exploit|payload;"
+M_SYN+="payload:payload|shellcode;"
+M_SYN+="sniff:capture|sniff|packet;"
+M_SYN+="capture:capture|record|sniff|dump;"
+M_SYN+="packet:packet|traffic;"
+M_SYN+="traffic:traffic|packet;"
+M_SYN+="monitor:monitor|watch;"
+M_SYN+="log:log|journal|event;"
+M_SYN+="malware:malware|virus|rootkit;"
+M_SYN+="virus:virus|malware;"
+M_SYN+="rootkit:rootkit|malware;"
+M_SYN+="firewall:firewall|rule|block;"
+M_SYN+="block:block|deny|ban|drop;"
+M_SYN+="forensic:forensic|recover|carv|evidence|metadata;"
+M_SYN+="recover:recover|restore|carv|undelete;"
+M_SYN+="metadata:metadata|exif;"
+M_SYN+="encrypt:encrypt|cipher|gpg;"
+M_SYN+="decrypt:decrypt;"
+M_SYN+="website:website|url|web|site|http;"
+M_SYN+="web:web|http|url|site;"
+M_SYN+="page:page|url|path|director;"
+M_SYN+="hidden:hidden|brute;"
+M_SYN+="reverse:reverse|connect back;"
+M_SYN+="shell:shell|session|command;"
+M_SYN+="tunnel:tunnel|forward|proxy|pivot;"
+M_SYN+="proxy:proxy|tunnel;"
+M_SYN+="user:user|account;"
+M_SYN+="smb:smb|share|samba;"
+M_SYN+="share:share|smb;"
+M_SYN+="windows:windows|smb|ntlm|active directory;"
+M_SYN+="binary:binary|executable|elf;"
+
+# ---------------------------------------------------------------- fast search (perl + index)
+# The search box asks for results on every key. The awk search reads all the offline data each time
+# (7 MB: 150-450 ms); the perl engine reads an index built once per update, so a key costs a few ms.
+# Both give the same rows in the same order; without perl the awk search is used.
+IX=$DATA/ix; ENGINE=$DATA/engine.pl
+engine_src() {
+  cat <<'PERL_ENGINE'
+# manual's search engine. It gives exactly the rows the awk search gives, in the same order, but reads an index built
+# once per data update, so a key in the search box costs a few milliseconds instead of reading all the data.
+#   perl engine.pl build <ixdir> <tools.tsv> <brew.txt|-> <pkgs.search.tsv|-> <extra.tsv> <examples.tsv> <commands.tsv|-> <cats.txt>
+#   perl engine.pl search <ixdir> <local.txt> <query>
+#   perl engine.pl facts <ixdir> <pkgs.tsv> <name>   → one line of what the offline data says about a tool, for its page
+#     env: MANUAL_ONLY, MANUAL_OSX, MANUAL_C_{B,F,S,G,D,C,A,R,X}, MANUAL_STOP, MANUAL_GENERIC, MANUAL_SYN, MANUAL_CORE, MANUAL_OFFENSIVE
+use strict; use warnings; no warnings 'uninitialized';
+
+sub slurp { my ($f) = @_; open my $h, '<', $f or return undef; binmode $h; local $/; my $s = <$h>; close $h; return defined $s ? $s : '' }
+sub spew  { my ($f, $s) = @_; open my $h, '>', $f or die "manual: cannot write $f\n"; binmode $h; print $h $s; close $h or die "manual: cannot write $f\n" }
+# what awk does in a UTF-8 locale: lowercase and count characters, not bytes
+sub ulc  { my ($s) = @_; return lc $s if $s !~ /[\x80-\xff]/; my $c = $s; return lc $s unless utf8::decode($c); $c = lc $c; utf8::encode($c); return $c }
+sub ulen { my ($s) = @_; return length $s if $s !~ /[\x80-\xff]/; my $c = $s; return utf8::decode($c) ? length $c : length $s }
+sub pad  { my ($s, $w) = @_; my $l = ulen($s); return $l < $w ? $s . (' ' x ($w - $l)) : $s }
+
+my $mode = shift @ARGV;
+if ($mode eq 'build') { build(@ARGV); exit 0 }
+if ($mode eq 'search') { search(@ARGV); exit 0 }
+if ($mode eq 'facts') { facts(@ARGV); exit 0 }
+die "usage: engine.pl build|search …\n";
+
+# ------------------------------------------------------------------ the index
+# tab              the search's names in its order (tools, then brew-only): "name TAB plat TAB kind TAB desc"   (+ .off)
+# byname           sorted "name TAB idx", for exact lookups                                                       (+ .off)
+# bylname          sorted "lowercase name TAB idx TAB name", for exact and prefix matches                         (+ .off)
+# ns, ds           in order: "lowercase name TAB idx TAB name", "lowercase desc TAB idx", for substring matches
+# rec              every line the search scores, in its order: T tools.tsv, P pkgs + extras, E examples          (+ .off)
+# rmeta            per rec: "name TAB characters in its description TAB attack tool (P lines)"                    (+ .off)
+# psort, ps        P lines no tool shadows: sorted "lowercase name TAB rec" (+ .off), and in order "lowercase name TAB rec"
+# voc, post        "token TAB id" for every word of what each line is scored on; post (+ .idx): the recs of a token
+# vname            sorted "lowercase name TAB id": the recs named exactly this                                    (+ .off)
+# cmd              sorted "lowercase command TAB command TAB package TAB package description"                     (+ .off)
+# members          every curated tool: "name TAB 1 if in tab TAB name id TAB its description as a package (pd)"
+# nd               sorted names of every line, tab entry and curated tool: a name's id is its line          (+ .off)
+# rnid, rdl        per rec, packed: its name's id; characters of its description (E), attack tool 0/1 (P)
+# vphrase          sorted "synonym with more than letters and digits TAB id": the recs whose text holds it  (+ .off)
+# popular          ids of the names the search favours
+# cats             the categories the index was built with
+sub words_of { my ($s) = @_; my %u; $u{$_} = 1 for grep { length } split /[^a-z0-9]+/, ulc($s); return keys %u }
+sub offsets { my ($lines) = @_; my ($s, @o) = (''); for (@$lines) { push @o, length $s; $s .= "$_\n" } return ($s, pack 'N*', @o) }
+sub build {
+  my ($ix, $toolsf, $brewf, $pkgsf, $extraf, $exf, $cmdf, $catsf) = @_;
+  my $offre = $ENV{MANUAL_OFFENSIVE}; $offre = qr/$offre/;
+  my $cats = slurp($catsf); my (%member, %red, %safe);
+  for my $l (split /\n/, $cats) { my @c = split /\|/, $l, -1; my @m = split ' ', $c[3]; $member{$_} = 1 for @m;
+    if ($c[0] =~ /^red-/) { $red{$_} = 1 for @m } if ($c[0] =~ /^(blue|white)-/) { $safe{$_} = 1 for @m } }
+  my $redish = sub { my ($n, $d) = @_; return 1 if $red{$n}; return 0 if $safe{$n}; return ulc("$n $d") =~ $offre ? 1 : 0 };
+  my (@order, %seen, %desc, %plat, %kind, @rec);
+  for my $l (split /\n/, slurp($toolsf)) { my @f = split /\t/, $l, -1; push @order, $f[0] unless $seen{$f[0]}++; $desc{$f[0]} = $f[2]; $plat{$f[0]} = $f[1]; push @rec, "T\t$l" }
+  my $nT = @rec;
+  if ($brewf ne '-') { for my $l (split /\n/, slurp($brewf)) { my @f = split /\t/, $l, -1; push @order, $f[0] unless $seen{$f[0]}++; $kind{$f[0]} = $f[1] } }
+  my (%acmd, %via, @cmdorder);                         # lowercase command → its last line; curated commands known by package
+  if ($cmdf ne '-') { for my $l (split /\n/, slurp($cmdf)) { my ($c, $p) = split /\t/, $l, -1; my $lc = ulc $c;
+      push @cmdorder, $lc unless exists $acmd{$lc}; $acmd{$lc} = [$c, $p]; push @{ $via{$p} }, $c if $member{$c} && !$seen{$c} } }
+  my (%pdesc, %pd);
+  for my $f ($pkgsf, $extraf) { next if $f eq '-';
+    for my $l (split /\n/, slurp($f)) { my @f = split /\t/, $l, -1; push @rec, "P\t$l"; $pdesc{$f[0]} = $f[2];
+      $pd{$f[0]} = $f[2] if $member{$f[0]} && !$seen{$f[0]} && !exists $pd{$f[0]};
+      if ($via{$f[0]}) { for my $c (@{ $via{$f[0]} }) { $pd{$c} = $f[2] unless exists $pd{$c} } } } }
+  my $nP = @rec - $nT;
+  for my $l (split /\n/, slurp($exf)) { push @rec, "E\t$l" }
+
+  my (@tab, @ns, @ds, %idx);
+  for my $i (0 .. $#order) { my $n = $order[$i]; $idx{$n} = $i; my $d = $desc{$n};
+    $d = $kind{$n} eq 'cask' ? 'app' : 'homebrew package' if $d eq '' && $kind{$n} ne '';
+    push @tab, "$n\t$plat{$n}\t$kind{$n}\t$desc{$n}\t" . $redish->($n, $d); push @ns, ulc($n) . "\t$i\t$n"; push @ds, ulc($desc{$n}) . "\t$i" }
+  my @byname = map { "$_\t$idx{$_}" } sort keys %idx;
+  my @bylname = map { $ns[$_] } sort { (split /\t/, $ns[$a])[0] cmp (split /\t/, $ns[$b])[0] or $a <=> $b } 0 .. $#ns;
+  my %names = map { $_ => 1 } @order, keys %member, split(' ', $ENV{MANUAL_CORE});
+  for (@rec) { $names{ substr($_, 2, index($_, "\t", 2) - 2) } = 1 }
+  my @nd = sort keys %names; my %nid; @nid{@nd} = 0 .. $#nd;
+  my %phrase;                                        # synonyms that are more than one word: postings of their own
+  for (split /;/, $ENV{MANUAL_SYN}) { my (undef, $v) = split /:/, $_, 2; for (split /\|/, $v) { $phrase{$_} = [] if /[^a-z0-9]/ } }
+  my @ph = keys %phrase;
+  my (@psl, %post, %vname, @rnid, @rdl);
+  for my $r (0 .. $#rec) { my @f = split /\t/, $rec[$r], -1; my $k = shift @f; my $n = $f[0]; push @rnid, $nid{$n};
+    my $hay;
+    if ($k eq 'T') { push @rdl, 0; $hay = $f[2] }
+    elsif ($k eq 'P') { push @rdl, $redish->($n, $f[2]); $hay = "$n $f[2]"; if ($seen{$n}) { $hay = undef } else { push @psl, [ulc($n), $r] } }
+    else { push @rdl, ulen($f[1]); $hay = $f[1] }
+    next unless defined $hay;
+    push @{ $post{$_} }, $r for words_of($hay);
+    my $lh = ulc $hay; for (@ph) { push @{ $phrase{$_} }, $r if index($lh, $_) >= 0 }
+    push @{ $vname{ulc $n} }, $r }
+  my ($postd, $pidx, $tid, @voc, @vn) = ('', '', 0);
+  for my $t (sort keys %post) { push @voc, "$t\t$tid"; $pidx .= pack 'NN', length($postd) / 4, scalar @{ $post{$t} }; $postd .= pack 'N*', @{ $post{$t} }; $tid++ }
+  for my $t (sort keys %vname) { push @vn, "$t\t$tid"; $pidx .= pack 'NN', length($postd) / 4, scalar @{ $vname{$t} }; $postd .= pack 'N*', @{ $vname{$t} }; $tid++ }
+  my @vp; for my $t (sort keys %phrase) { push @vp, "$t\t$tid"; $pidx .= pack 'NN', length($postd) / 4, scalar @{ $phrase{$t} }; $postd .= pack 'N*', @{ $phrase{$t} }; $tid++ }
+  my (%tfirst, %bfirst, %cfirst);                   # first lines, as the page's lookups read them
+  for my $l (split /\n/, slurp($toolsf)) { my ($n, $pl, $d) = split /\t/, $l, 3; $tfirst{$n} //= "$pl\t$d" }
+  if ($brewf ne '-') { for my $l (split /\n/, slurp($brewf)) { my ($n, $k) = split /\t/, $l, 2; $bfirst{$n} //= $k } }
+  if ($cmdf ne '-') { for my $l (split /\n/, slurp($cmdf)) { my ($c, $p) = split /\t/, $l, 2; $cfirst{$c} //= $p } }
+  my %fx; $fx{$_}{t} = $tfirst{$_} for keys %tfirst; $fx{$_}{b} = $bfirst{$_} for keys %bfirst; $fx{$_}{c} = $cfirst{$_} for keys %cfirst;
+  my @fx = map { my $h = $fx{$_}; "$_\t" . ($h->{t} // "\t") . "\t$h->{b}\t$h->{c}" } sort keys %fx;
+  my @cmd = map { my ($c, $p) = @{ $acmd{$_} }; "$_\t$c\t$p\t" . ($pdesc{$p} // '') } sort @cmdorder;
+  my $members = join '', map { "$_\t" . ($seen{$_} ? 1 : 0) . "\t$nid{$_}\t" . ($pd{$_} // '') . "\n" } sort keys %member;
+  my %files;
+  @files{qw(tab tab.off)} = offsets(\@tab); @files{qw(byname byname.off)} = offsets(\@byname); @files{qw(bylname bylname.off)} = offsets(\@bylname);
+  $files{ns} = "\n" . join('', map { "$_\n" } @ns); $files{ds} = "\n" . join('', map { "$_\n" } @ds);
+  @files{qw(rec rec.off)} = offsets(\@rec); $files{rnid} = pack 'N*', @rnid; $files{rdl} = pack 'N*', @rdl;
+  @files{qw(nd nd.off)} = offsets(\@nd); @files{qw(vphrase vphrase.off)} = offsets(\@vp);
+  $files{popular} = join(' ', map { $nid{$_} } split ' ', $ENV{MANUAL_CORE}) . "\n";
+  @files{qw(psort psort.off)} = offsets([ map { "$_->[0]\t$_->[1]" } sort { $a->[0] cmp $b->[0] or $a->[1] <=> $b->[1] } @psl ]);
+  $files{ps} = "\n" . join('', map { "$_->[0]\t$_->[1]\n" } @psl);
+  $files{voc} = "\n" . join('', map { "$_\n" } @voc); @files{qw(vname vname.off)} = offsets(\@vn); $files{post} = $postd; $files{'post.idx'} = $pidx;
+  @files{qw(cmd cmd.off)} = offsets(\@cmd); @files{qw(fx fx.off)} = offsets(\@fx); $files{members} = $members; $files{cats} = $cats;
+  $files{meta} = "rec $nT $nP " . (@rec - $nT - $nP) . "\n";
+  my $tmp = "$ix.tmp$$"; mkdir $tmp or die "manual: cannot make $tmp\n";
+  spew("$tmp/$_", $files{$_}) for keys %files;
+  if (-d $ix) { rename $ix, "$ix.old$$" or die "manual: cannot replace $ix\n" }
+  rename $tmp, $ix or die "manual: cannot write $ix\n";
+  system 'rm', '-rf', "$ix.old$$" if -d "$ix.old$$";
+}
+
+# ------------------------------------------------------------------ lookups
+my ($IX, %FILE);
+sub ixf { my ($n) = @_; $FILE{$n} //= slurp("$IX/$n") // ''; return \$FILE{$n} }
+sub nlines { my ($n) = @_; return length(${ ixf("$n.off") }) / 4 }
+sub line { my ($n, $i) = @_; my $s = ixf($n); my $o = unpack 'N', substr(${ ixf("$n.off") }, $i * 4, 4); return substr($$s, $o, index($$s, "\n", $o) - $o) }
+sub key  { my ($l) = @_; my $t = index($l, "\t"); return $t < 0 ? $l : substr($l, 0, $t) }
+sub lower_bound { my ($n, $k) = @_; my ($lo, $hi) = (0, nlines($n));   # first line whose key is not below $k
+  while ($lo < $hi) { my $m = ($lo + $hi) >> 1; if ((key(line($n, $m)) cmp $k) < 0) { $lo = $m + 1 } else { $hi = $m } } return $lo }
+sub exact { my ($n, $k) = @_; my $i = lower_bound($n, $k); return undef if $i >= nlines($n); my $l = line($n, $i); return key($l) eq $k ? $l : undef }
+sub prefixed { my ($n, $p) = @_; my @l; my $N = nlines($n);     # every line whose key starts with $p
+  for (my $i = lower_bound($n, $p); $i < $N; $i++) { my $l = line($n, $i); last unless index($l, $p) == 0; push @l, $l } return @l }
+sub scan { my ($n, $p, $cb) = @_; my $s = ixf($n); my $L = length $p; return unless $L; my $pos = 0;   # lines whose text before the first TAB contains $p
+  while (($pos = index($$s, $p, $pos)) >= 0) { my $ls = rindex($$s, "\n", $pos) + 1; my $tab = index($$s, "\t", $ls); my $le = index($$s, "\n", $tab);
+    if ($pos + $L <= $tab) { return if $cb->(substr($$s, $ls, $le - $ls)) } $pos = $le + 1 } }
+sub rget { my ($n, $r) = @_; return unpack 'N', substr(${ ixf($n) }, $r * 4, 4) }
+sub posting { my ($tid) = @_; my ($o, $c) = unpack 'NN', substr(${ ixf('post.idx') }, $tid * 8, 8); return unpack 'N*', substr(${ ixf('post') }, $o * 4, $c * 4) }
+
+# ------------------------------------------------------------------ a tool's page
+# name → (separated by 0x1f) plat, tool desc, brew kind, package name, pkginfo found, its section, desc, homepage,
+#        brew kind of the package, attack tool, package in pkgs.tsv, package found anywhere, description shown, extras row
+# (was: tool-plat, tool-desc, brew-kind TAB package TAB package-in-index(0/1) TAB pkg-section TAB pkg-desc TAB pkg-homepage
+#          TAB brew-kind-of-package TAB attack tool(0/1)"
+sub pkgline { my ($pk, $n) = @_;   # pkgs.tsv is not sorted: its sorted copy is made on first use
+  my $s = "$IX/pkgs.sorted";
+  unless (-s $s && -M $s <= -M $pk) { my %f; my @u = sort { key($a) cmp key($b) } grep { length && !$f{key($_)}++ } split /\n/, slurp($pk) // '';   # first line of a name wins
+    my ($t, $o) = offsets(\@u); if (open my $h, '>', "$s.$$") { binmode $h; print $h $t; close $h; rename "$s.$$", $s }
+    if (open my $h, '>', "$s.off.$$") { binmode $h; print $h $o; close $h; rename "$s.off.$$", "$s.off" } }
+  return exact('pkgs.sorted', $n) }
+sub facts {   # the same answers as the shell's pkg_direct / pkginfo / pkg_name, from the index
+  ($IX, my ($pkgf, $n)) = @_;
+  my %ex; for (split /\n/, slurp("$IX/extras") // '') { my @e = split /\|/, $_, -1; $ex{$e[0]} //= \@e }
+  my $f = exact('fx', $n); my (undef, $plat, $d, $bk, $pc) = defined $f ? split(/\t/, $f, -1) : ('', '', '', '', '');
+  my $pkgs = sub { my $l = pkgline($pkgf, $_[0]); return defined $l ? [ (split /\t/, $l, -1)[1, 2, 3] ] : undef };
+  my $direct = sub { my $r = $pkgs->($_[0]); return $r if $r; my $e = $ex{$_[0]}; return $e ? [ 'extra', $e->[1], $e->[2] ] : undef };
+  my $dt = $direct->($n); my $pi = $dt // ($pc ne '' ? $direct->($pc) : undef);
+  my $pkg = $dt ? $n : $pc ne '' ? $pc : $n;
+  my ($pp, $pd) = ($pkgs->($pkg) ? 1 : 0, $direct->($pkg) ? 1 : 0);
+  my $pbk = ''; if ($pkg ne $n) { my $g = exact('fx', $pkg); $pbk = (split /\t/, $g, -1)[3] if defined $g }
+  my $offre = $ENV{MANUAL_OFFENSIVE}; $offre = qr/$offre/; my $red = '';
+  for my $l (split /\n/, ${ ixf('cats') }) { my @c = split /\|/, $l, -1; next unless grep { $_ eq $n } split ' ', $c[3];
+    if ($c[0] =~ /^red-/) { $red = 1 } elsif ($c[0] =~ /^(blue|white)-/ && $red eq '') { $red = 0 } }
+  my $about = $d ne '' ? $d : $pi ? $pi->[1] : '';
+  $red = lc("$n $about") =~ $offre ? 1 : 0 if $red eq '';
+  binmode STDOUT; print join("\x1f", $plat, $d, $bk, $pkg, $pi ? 1 : 0, ($pi ? @$pi : ('', '', '')), $pbk, $red, $pp, $pd, $about, ($ex{$n} ? join('|', @{ $ex{$n} }) : '')), "\n";
+}
+
+# ------------------------------------------------------------------ search
+sub search {
+  ($IX, my ($localf, $q)) = @_;
+  my ($B, $F, $S, $G, $D, $C, $A, $R, $X) = map { $ENV{"MANUAL_C_$_"} // '' } qw(B F S G D C A R X);
+  my $osx = $ENV{MANUAL_OSX} // ''; my $only = $ENV{MANUAL_ONLY} // '';
+  my $offre = $ENV{MANUAL_OFFENSIVE}; $offre = qr/$offre/;
+  my %stop = map { $_ => 1 } split ' ', $ENV{MANUAL_STOP}; my %generic = map { $_ => 1 } split ' ', $ENV{MANUAL_GENERIC};
+  my %popular = map { $_ => 1 } split ' ', $ENV{MANUAL_CORE};
+
+  # the query, read exactly as the awk search reads it
+  my $ql = ulc $q; $ql =~ s/^ +| +$//g; my @raw = split ' ', $ql; my $nq = @raw; my @words;
+  for my $x0 (@raw) { my $x = $x0; next if $stop{$x};
+    if (ulen($x) > 5 && $x =~ /ing$/) { $x = substr($x, 0, length($x) - 3); $x = substr($x, 0, length($x) - 1) if substr($x, -1) eq substr($x, -2, 1) }
+    elsif (ulen($x) > 5 && $x =~ /ed$/) { $x = substr($x, 0, length($x) - 2) }
+    elsif (ulen($x) > 3 && $x =~ /s$/ && $x !~ /ss$/) { $x = substr($x, 0, length($x) - 1) }
+    push @words, $x }
+  my $nw = @words; (my $dash = $ql) =~ s/ +/-/g; my $qlen = ulen($ql);
+  my (@wt, $total); for (@words) { push @wt, $generic{$_} ? 50 : 100; $total += $wt[-1] }
+  my $need = $nw == 1 ? $total : 0.6 * $total;
+  my %alt; for (split /;/, $ENV{MANUAL_SYN}) { my ($k, $v) = split /:/, $_, 2; $alt{$k} = $v }
+  my @A = map { [ split /\|/, (exists $alt{$_} ? $alt{$_} : $_) ] } @words;
+  my $score = sub { my ($hay, $ln) = @_; my $s = 0; $hay = ulc $hay;
+    for my $i (0 .. $#words) { my $hit = 0; for (@{ $A[$i] }) { if (index($hay, $_) >= 0) { $hit = 1; last } }
+      $hit = 1 if !$hit && $words[$i] eq $ln; $s += $wt[$i] if $hit } return $s };
+
+  # this machine's commands (with where each is in the index, cached until they change), and the categories
+  my (@local, %inst, %lidx, %ldesc, %inid);
+  my @st = stat $localf; my @sm = stat "$IX/meta"; my $lkey = "map2 $st[7] $st[9] $sm[9]\n"; my $lmap = "$localf.map";
+  my $cached = slurp($lmap) // '';
+  if (substr($cached, 0, length $lkey) eq $lkey) {
+    for (split /\n/, substr($cached, length $lkey)) { my ($n, $i, $id, $d) = split /\t/, $_, 4; push @local, $n; $inst{$n} = 1;
+      $inid{$id} = 1 if $id ne ''; if ($i ne '') { $lidx{$n} = $i; $ldesc{$n} = $d } } }
+  else { my $m = $lkey;
+    for (split /\n/, slurp($localf) // '') { my ($n) = split /\t/, $_, 2; next if $n eq '' || $inst{$n}++; push @local, $n;
+      my $l = exact('byname', $n); my ($i, $d) = ('', '');
+      if (defined $l) { $i = substr($l, index($l, "\t") + 1); $d = ulc((split /\t/, line('tab', $i), -1)[3]); $lidx{$n} = $i; $ldesc{$n} = $d }
+      my $id = ''; my $nl = lower_bound('nd', $n); $id = $nl if $nl < nlines('nd') && key(line('nd', $nl)) eq $n; $inid{$id} = 1 if $id ne '';
+      $m .= "$n\t$i\t$id\t$d\n" }
+    if (open my $h, '>', "$lmap.$$") { print $h $m; close $h; rename "$lmap.$$", $lmap } }
+  my (%mknown, %pd, %mnid); for (split /\n/, ${ ixf('members') }) { my ($n, $k, $id, $d) = split /\t/, $_, 4; $mknown{$n} = $k; $mnid{$n} = $id; $pd{$n} = $d if $d ne '' }
+  my (@cat, %red, %safe, %boost, %bnid);
+  for my $l (split /\n/, ${ ixf('cats') }) { my @c = split /\|/, $l, -1; push @cat, \@c; my @m = split ' ', $c[3];
+    if ($c[0] =~ /^red-/) { $red{$_} = 1 for @m } if ($c[0] =~ /^(blue|white)-/) { $safe{$_} = 1 for @m }
+    if ($nq >= 2 && $score->("$c[1] $c[2]", '') >= 100) { for (@m) { $boost{$_} = 80; $bnid{$mnid{$_}} = 1 } } }
+  my %pnid = map { $_ => 1 } split ' ', ${ ixf('popular') };
+  my $bonus = sub { my ($n) = @_; return ($inst{$n} ? 30 : 0) + ($popular{$n} ? 35 : 0) + ($boost{$n} // 0) };
+  my $ibonus = sub { my ($id) = @_; return ($inid{$id} ? 30 : 0) + ($pnid{$id} ? 35 : 0) + ($bnid{$id} ? 80 : 0) };
+  my $nname = sub { key(line('nd', $_[0])) };
+  my $redish = sub { my ($n, $d) = @_; return 1 if $red{$n}; return 0 if $safe{$n}; return ulc("$n $d") =~ $offre ? 1 : 0 };
+  my %idxc; my $idx = sub { my ($n) = @_; return $lidx{$n} if exists $lidx{$n}; return $idxc{$n} if exists $idxc{$n};
+    my $l = exact('byname', $n); return $idxc{$n} = defined $l ? substr($l, index($l, "\t") + 1) : undef };
+  my $seen = sub { my ($n) = @_; return 1 if $inst{$n}; return $mknown{$n} if exists $mknown{$n}; return defined $idx->($n) };
+
+  # rows, printed exactly as the awk search prints them
+  my $out = '';
+  my $row = sub { my ($n, $i) = @_; my ($plat, $kind, $d, $tag, $rd) = ('', '', '', '', undef); $i //= $idx->($n);
+    (undef, $plat, $kind, $d, $rd) = split /\t/, line('tab', $i), -1 if defined $i;
+    if ($d eq '' && $kind eq 'cask') { $d = 'app' } elsif ($d eq '' && $kind ne '') { $d = 'homebrew package' }
+    elsif ($d eq '' && $inst{$n}) { $d = $D . 'command on this machine' . $X; $rd = undef }
+    $rd = $redish->($n, $d) unless defined $rd;
+    $tag = "  ${D}linux$X" if $osx && $plat eq 'linux' && !$inst{$n};
+    $out .= ($inst{$n} ? "$G●$X" : "$D○$X") . ' ' . ($rd ? "$R⚠$X" : ' ') . " $B" . pad($n, 22) . "$X $F$d$X$tag\tT\t$n\n" };
+  my $prow = sub { my ($n, $d) = @_;
+    $out .= ($inst{$n} ? "$G●$X" : "$D○$X") . ' ' . ($redish->($n, $d) ? "$R⚠$X" : ' ') . " $B" . pad($n, 22) . "$X $F$d$X\tT\t$n\n" };
+  my $exrow = sub { my @a = split /\t/, $_[0], -1; (my $d = $a[1]) =~ s/[\[\]]//g;
+    $out .= "$C›$X " . ($redish->($a[0], $d) ? "$R⚠$X" : ' ') . " $S" . pad($a[0], 21) . "$X $d\tE\t$a[0]\t$a[2]\n" };
+  my $catrow = sub { my ($c) = @_; my ($cnt, $have) = (0, 0);
+    for (split ' ', $c->[3]) { if ($seen->($_) || exists $pd{$_}) { $cnt++; $have++ if $inst{$_} } }
+    return unless $cnt;
+    $out .= "$A▸$X " . ($c->[0] =~ /^red-/ ? "$R⚠$X" : ' ') . " $B" . pad($c->[1], 44) . "$X $F$c->[2] · $cnt tools, $have installed$X\tG\t$c->[0]\n" };
+  my $done = sub { binmode STDOUT; print $out; exit 0 };
+
+  if ($only ne '') { for my $o (split ' ', $only) { if ($seen->($o)) { $row->($o) } elsif (exists $pd{$o}) { $prow->($o, $pd{$o}) } } $done->() }
+  if ($ql eq '') {                                   # the whole list: cached until this machine, the index or the colours change
+    my $hk = join("\x1f", $lkey, $osx, $B, $F, $S, $G, $D, $C, $A, $R, $X) . "\n"; my $hf = "$localf.home";
+    my $h = slurp($hf) // ''; if (substr($h, 0, length $hk) eq $hk) { binmode STDOUT; print substr($h, length $hk); exit 0 }
+    $catrow->($_) for @cat; $row->($_) for @local;
+    my $N = nlines('tab'); for my $i (0 .. $N - 1) { my $l = line('tab', $i); my $n = key($l); $row->($n, $i) unless $inst{$n} }
+    if (open my $o, '>', "$hf.$$") { binmode $o; print $o $hk, $out; close $o; rename "$hf.$$", $hf } $done->() }
+  $out .= "$C?$X ${B}explain$X  $q\tX\t$q\n" if $nq >= 2 && $ql =~ / -/;
+  for my $c (@cat) { my $l = ulc "$c->[1] $c->[2] $c->[0]"; my ($ok, $m) = (0, 1);
+    for (@raw) { next if $stop{$_} || $_ eq 'team'; if (index($l, $_) < 0) { $m = 0; last } $ok = 1 }
+    $catrow->($c) if $m && $ok }
+  $done->() if $ql =~ /^(red|blue|white) teams?$/ || $ql eq 'everyday';
+
+  # names: exact (r0), starts with (r1), contains (r2), description contains (r3); this machine's first, then the index's order
+  my (@r0, @r1, @r2, @r3);
+  my $cls = sub { my ($ln, $d) = @_;
+    return 0 if $ln eq $ql || $ln eq $dash; return 1 if index($ln, $ql) == 0 || index($ln, $dash) == 0;
+    return 2 if $nq == 1 && index($ln, $ql) >= 0; return 3 if $nq == 1 && $qlen >= 3 && index($d, $ql) >= 0; return -1 };
+  for my $n (@local) { my $c = $cls->(ulc($n), $ldesc{$n}); push @{ (\@r0, \@r1, \@r2, \@r3)[$c] }, [$n, $lidx{$n}] if $c >= 0 }
+  my %pre;                                           # exact and starts-with, from the sorted names
+  for my $p ($ql, ($dash ne $ql ? $dash : ())) { for (prefixed('bylname', $p)) { my (undef, $i, $n) = split /\t/, $_, 3; $pre{$i} = $n unless $inst{$n} } }
+  for my $i (sort { $a <=> $b } keys %pre) { my $c = $cls->(ulc($pre{$i}), ''); push @{ $c == 0 ? \@r0 : \@r1 }, [$pre{$i}, $i] }
+  if ($nq == 1) {                                    # contains, then description: only as many as are shown
+    my $want = 150 - @r2; my %got;
+    scan('ns', $ql, sub { my ($ln, $i, $n) = split /\t/, $_[0], 3; return 0 if $inst{$n} || exists $pre{$i};
+      push @r2, [$n, $i]; $got{$i} = 1; return --$want <= 0 }) if $want > 0;
+    if ($qlen >= 3 && (my $w3 = 60 - @r3) > 0) {
+      scan('ds', $ql, sub { my (undef, $i) = split /\t/, $_[0], 2; return 0 if exists $pre{$i} || $got{$i};
+        my $n = key(line('tab', $i)); return 0 if $inst{$n}; return 0 if index(ulc($n), $ql) >= 0;
+        push @r3, [$n, $i]; return --$w3 <= 0 }) }
+  }
+
+  # the command → package line
+  my ($acmd, $apkg, $adesc) = ('', '', '');
+  if ($nq == 1) { my $l = exact('cmd', $ql); ($acmd, $apkg, $adesc) = (split /\t/, $l, -1)[1, 2, 3] if defined $l }
+
+  # scored lines (T tools, P packages, E examples): the words' postings give each line's score; when a synonym holds
+  # anything but letters and digits, the postings only narrow the lines down and the score is computed from the text
+  my ($nT, $nP) = (split ' ', ${ ixf('meta') })[1, 2];
+  my $doT = ($nw > 0 && $nq >= 2); my $doE = ($nw > 0 && !($nq == 1 && $qlen < 3)); my $doPs = ($nw > 0 && $nq >= 2);
+  my (%est, %cand, %named, %pname, $exact_all); $exact_all = 1;
+  if ($doT || $doE || $doPs) {
+    my %piece;
+    for my $i (0 .. $#words) { my %ci; my $all = 0;
+      for my $a (@{ $A[$i] }) {
+        if ($a =~ /[^a-z0-9]/ && defined(my $l = exact('vphrase', $a))) { $piece{"~$a"} //= [ posting((split /\t/, $l)[1]) ]; $ci{$_} = 1 for @{ $piece{"~$a"} }; next }
+        my ($p) = sort { length($b) <=> length($a) } ($a =~ /[a-z0-9]+/g);
+        unless (defined $p) { $all = 1; last }
+        $exact_all = 0 unless $p eq $a;
+        unless ($piece{"=$p"}) { my @r; scan('voc', $p, sub { my (undef, $t) = split /\t/, $_[0]; push @r, posting($t); 0 }); $piece{"=$p"} = \@r }
+        $ci{$_} = 1 for @{ $piece{"=$p"} } }
+      if (defined(my $l = exact('vname', $words[$i]))) { for (posting((split /\t/, $l)[1])) { $ci{$_} = 1; $named{$_}++ } }   # named exactly the word
+      if ($all) { $exact_all = 0; $est{$_} += $wt[$i] for 0 .. nlines('rec') - 1 } else { $est{$_} += $wt[$i] for keys %ci } }
+    my $lo = %boost ? ($need < 100 ? $need : 100) : $need;
+    for my $r (keys %est) { my $e = $est{$r}; next unless $e > 0 && $e >= $lo;
+      $cand{$r} = 1 if $r < $nT ? $doT : $r < $nT + $nP ? $doPs : $doE }
+  }
+  if ($ql ne '') {                                   # packages named like the query
+    for my $p ($ql, ($dash ne $ql ? $dash : ())) { for (prefixed('psort', $p)) { my ($ln, $r) = split /\t/; $cand{$r} = 1; $pname{$r} = $ln } }
+    if ($nq == 1 && $qlen >= 3) { scan('ps', $ql, sub { my ($ln, $r) = split /\t/, $_[0]; $cand{$r} = 1; $pname{$r} = $ln; 0 }) }
+  }
+  my (@top, @tsc); my $K = 45;
+  my $keep = sub { my ($t, $sc) = @_; if (@top < $K) { push @top, $t; push @tsc, $sc; return }
+    my $m = 0; for my $i (1 .. $K - 1) { $m = $i if $tsc[$i] < $tsc[$m] } if ($sc > $tsc[$m]) { $top[$m] = $t; $tsc[$m] = $sc } };
+  for my $r (sort { $a <=> $b } keys %cand) {
+    my $id = rget('rnid', $r);
+    if ($r < $nT) { my $s = $exact_all ? $est{$r} : $score->((split /\t/, line('rec', $r), -1)[3], ulc $nname->($id));
+      $keep->([T => $r, $id], $s + 20 + $ibonus->($id)) if $s > 0 && ($s >= $need || $bnid{$id} && $s >= 100) }
+    elsif ($r < $nT + $nP) { next if $inid{$id}; my $sc = 0; my $ln = $pname{$r};
+      if (defined $ln) { if ($ln eq $ql || $ln eq $dash) { $sc = 1000 } elsif (index($ln, $ql) == 0 || index($ln, $dash) == 0) { $sc = 400 }
+        elsif ($nq == 1 && $qlen >= 3 && index($ln, $ql) >= 0) { $sc = 150 } }
+      if (!$sc && $nw > 0 && $nq >= 2) { my $s = $exact_all ? $est{$r} : do { my $n = $nname->($id); $score->("$n " . (split /\t/, line('rec', $r), -1)[3], ulc $n) };
+        $sc = $s - 40 if $s >= $need && $s > 0 }
+      $keep->([P => $r, $id], $sc + (rget('rdl', $r) ? 0 : 1) + $ibonus->($id)) if $sc > 0 }
+    else { next unless $doE; my $s = $exact_all ? $est{$r} : $score->((split /\t/, line('rec', $r), -1)[2], ulc $nname->($id));
+      next if $s < $need || $s == 0;
+      $keep->([E => $r, $id], $s + $ibonus->($id) - rget('rdl', $r) / 8 + 40 * ($named{$r} // 0)) }
+  }
+  my $pdesc = sub { (split /\t/, line('rec', $_[0]->[1]), -1)[3] };
+  my $ex = sub { my $l = line('rec', $_[0]->[1]); substr($l, 2) };
+
+  # the same order as before
+  my %shown; for (@r0) { $row->(@$_); $shown{$_->[0]} = 1 }
+  if ($acmd ne '' && !$shown{$acmd}) { $prow->($acmd, ($adesc ne '' ? "$adesc " : '') . "$D(in $apkg)$X"); $shown{$acmd} = 1 }
+  for (@top) { if ($_->[0] eq 'P' && (ulc($nname->($_->[2])) eq $ql || ulc($nname->($_->[2])) eq $dash) && !$shown{$nname->($_->[2])}) { $prow->($nname->($_->[2]), $pdesc->($_)); $shown{$nname->($_->[2])} = 1 } }
+  for my $i (0 .. $#top) { for my $j ($i + 1 .. $#top) { if ($tsc[$j] > $tsc[$i]) { @top[$i, $j] = @top[$j, $i]; @tsc[$i, $j] = @tsc[$j, $i] } } }
+  if ($nq >= 2) { for (@top) {
+      if ($_->[0] eq 'T') { unless ($shown{$nname->($_->[2])}) { $row->($nname->($_->[2])); $shown{$nname->($_->[2])} = 1 } }
+      elsif ($_->[0] eq 'P') { unless ($shown{$nname->($_->[2])}) { $prow->($nname->($_->[2]), $pdesc->($_)); $shown{$nname->($_->[2])} = 1 } }
+      else { $exrow->($ex->($_)) } } }
+  for my $i (0 .. $#r1) { last if $i >= 150; $row->(@{ $r1[$i] }) }
+  for my $i (0 .. $#r2) { last if $i >= 150; $row->(@{ $r2[$i] }) }
+  if ($nq == 1) { for my $i (0 .. $#top) { last if $i >= 40; my $t = $top[$i];
+      if ($t->[0] eq 'E') { $exrow->($ex->($t)) } elsif ($t->[0] eq 'P' && !$shown{$nname->($t->[2])}) { $prow->($nname->($t->[2]), $pdesc->($t)); $shown{$nname->($t->[2])} = 1 } } }
+  for my $i (0 .. $#r3) { last if $i >= 60; $row->(@{ $r3[$i] }) }
+  $done->();
+}
+PERL_ENGINE
+}
+ix_ok() {  # perl is here, and the index is there and was built by this version
+  local v=""; [ -r "$IX/stamp" ] && IFS= read -r v < "$IX/stamp"; [ "$v" = "$VERSION" ] && [ -s "$ENGINE" ] && have perl
+}
+ix_build() {  # (re)build the index from the offline data
+  have perl && [ -s "$DATA/tools.tsv" ] && [ -s "$DATA/examples.tsv" ] || return 1
+  mkdir -p "$CACHE"; cats > "$CACHE/ix.cats"; extras | awk -F'|' '{ print $1 "\textra\t" $2 }' > "$CACHE/ix.extra"
+  engine_env; engine_src > "$ENGINE.tmp" && mv "$ENGINE.tmp" "$ENGINE" &&
+  perl "$ENGINE" build "$IX" "$DATA/tools.tsv" "$( [ -s "$DATA/brew.txt" ] && echo "$DATA/brew.txt" || echo -)" \
+    "$( [ -s "$DATA/pkgs.search.tsv" ] && echo "$DATA/pkgs.search.tsv" || echo -)" "$CACHE/ix.extra" "$DATA/examples.tsv" \
+    "$( [ -s "$DATA/commands.tsv" ] && echo "$DATA/commands.tsv" || echo -)" "$CACHE/ix.cats" &&
+  extras > "$IX/extras" && printf '%s\n' "$VERSION" > "$IX/stamp"
+}
+ix_soon() {  # no index yet for this version: build it in the background, once
+  ix_ok && return 0; have perl || return 1
+  mkdir -p "$CACHE"
+  # a build that was killed leaves its lock behind: after 10 minutes it no longer counts
+  [ -d "$CACHE/ix.lock" ] && [ -n "$(find "$CACHE/ix.lock" -maxdepth 0 -mmin +10 2>/dev/null)" ] && rmdir "$CACHE/ix.lock" 2>/dev/null
+  if mkdir "$CACHE/ix.lock" 2>/dev/null; then ( ix_build >/dev/null 2>&1; rmdir "$CACHE/ix.lock" ) & fi
+  return 1
+}
+fx() {  # tool → FX_* from the index in one call. Call it before the $(…) that need them: a subshell cannot set them
+  [ "${FX_T-}" = "$1" ] && return 0
+  FX_T=$1; FX_OK=""
+  [ "${MANUAL_ENGINE:-}" != awk ] && ix_ok || return 0   # MANUAL_ENGINE=awk: no index at all, as before it existed
+  local l; l=$(MANUAL_OFFENSIVE=$OFFENSIVE perl "$ENGINE" facts "$IX" "$DATA/pkgs.tsv" "$1" 2>/dev/null) || return 0
+  IFS=$'\x1f' read -r FX_PLAT FX_DESC FX_BK FX_PKG FX_IN FX_SEC FX_PD FX_PH FX_PBK FX_RED FX_PP FX_PDIR FX_ABOUT FX_EX <<< "$l"
+  FX_OK=1
+}
+fxm() { [ -n "${FX_OK-}" ] && [ "${FX_T-}" = "$1" ]; }   # FX_* hold this tool
+engine_env() {  # what the perl engine needs, for it and for fzf's reload commands
+  export MANUAL_C_B="$B" MANUAL_C_F="$F" MANUAL_C_S="$S" MANUAL_C_G="$G" MANUAL_C_D="$D" MANUAL_C_C="$C" MANUAL_C_A="$A" MANUAL_C_R="$R" MANUAL_C_X="$X"
+  MANUAL_OSX=""; [ "$PLAT" = osx ] && MANUAL_OSX=1
+  export MANUAL_OSX MANUAL_STOP="$M_STOP" MANUAL_GENERIC="$M_GENERIC" MANUAL_SYN="$M_SYN" MANUAL_CORE="$M_CORE" MANUAL_OFFENSIVE="$OFFENSIVE"
+}
+
 search() {  # query → rows for the search box: display TAB kind TAB data…
   local q=$* pkgf=""
   [ -e "$CACHE/local.txt" ] || locals
+  if [ "${MANUAL_ENGINE:-}" != awk ] && ix_soon; then
+    engine_env; MANUAL_ONLY="${ONLY:-}" perl "$ENGINE" search "$IX" "$CACHE/local.txt" "$q"; return
+  fi
   [ -s "$DATA/pkgs.search.tsv" ] && pkgf=$DATA/pkgs.search.tsv
   local cmdf=""; [ -s "$DATA/commands.tsv" ] && cmdf=$DATA/commands.tsv
   local brewf=""; [ -n "$HB" ] && [ -s "$DATA/brew.txt" ] && brewf=$DATA/brew.txt   # awk stops at a missing file
   cats > "$CACHE/cats.txt"
   extras | awk -F'|' '{ print $1 "\textra\t" $2 }' > "$CACHE/extra.pkgs.search.tsv"
-  awk -F'\t' -v q="$q" -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" '
+  awk -F'\t' -v q="$q" -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" -v STOPW="$M_STOP" -v GENERIC="$M_GENERIC" -v CORE="$M_CORE" -v SYN="$M_SYN" '
     BEGIN {
       ql = tolower(q); gsub(/^ +| +$/, "", ql); nq = split(ql, raw, " ")
-      split("how do does i to a an the in on of with my what is can for from and me using use way into all it this that which tool tools command get make want", sw, " ")
+      split(STOPW, sw, " ")
       for (i in sw) stop[sw[i]] = 1
       for (i = 1; i <= nq; i++) { x = raw[i]; if (x in stop) continue
         if (length(x) > 5 && x ~ /ing$/) { x = substr(x, 1, length(x) - 3); if (substr(x, length(x)) == substr(x, length(x) - 1, 1)) x = substr(x, 1, length(x) - 1) }
@@ -710,35 +1234,14 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
         else if (length(x) > 3 && x ~ /s$/ && x !~ /ss$/) x = substr(x, 1, length(x) - 1)
         words[++nw] = x }
       dash = ql; gsub(/ +/, "-", dash)
-      K = 45; split("find search show list display file director folder new specific given run create get see", gw, " ")
+      K = 45; split(GENERIC, gw, " ")
       for (i in gw) generic[gw[i]] = 1
       for (i = 1; i <= nw; i++) { wt[i] = (words[i] in generic) ? 50 : 100; total += wt[i] }
       need = (nw == 1 ? total : 0.6 * total)
-      syn = "folder:folder|director;directory:director|folder;dir:director|folder;delete:remov|delet|eras;remove:remov|delet|eras;" \
-            "big:larg|big|size;large:larg|big|size;huge:larg|big|size;size:size|space|usage;space:size|space|usage;" \
-            "compres:compress|zip|archiv;compress:compress|zip|archiv;zip:zip|compress|archiv;archive:archiv|compress|tar;" \
-            "extract:extract|decompress|unpack|unzip;unzip:extract|decompress|unzip;" \
-            "show:show|display|list|print|view;display:show|display|list|print;list:list|show|display;see:show|display|list|view;view:view|show|display;" \
-            "search:search|find|match;find:find|search|match|discover;look:find|search|look;download:download|fetch|retriev;" \
-            "kill:kill|terminat|stop;stop:stop|kill|terminat;process:process;program:process|program|application;app:application|app|program;" \
-            "rename:renam|mov;move:mov|renam;copy:cop;disk:disk|drive|volume|partition;memory:memory|ram;ram:memory|ram;" \
-            "text:text|string|pattern;word:word|string|text;replace:replac|substitut;permission:permission|mode;" \
-            "photo:image|photo|picture;picture:image|photo|picture;image:image|picture;internet:network|connect|internet;network:network|connect;" \
-            "ip:ip address|ip|address;count:count|number;speed:speed|bandwidth|benchmark;" \
-            "scan:scan|discover|enumerat|probe;scann:scan|discover|enumerat;port:port;open:open|listen;host:host|target|machine;" \
-            "crack:crack|brute|recover|guess|attack;brute:brute|crack|guess|dictionary|wordlist;force:brute|force;hack:exploit|attack|crack|vulnerab|penetrat;" \
-            "password:password|credential|hash|login;hash:hash;login:login|credential|authenticat;wordlist:wordlist|dictionary;" \
-            "wifi:wireless|wi-fi|wifi|802.11|access point;wireles:wireless|wi-fi|wifi;handshake:handshake|wpa;" \
-            "subdomain:subdomain|dns;dns:dns|domain|subdomain;domain:domain|dns;vulnerability:vulnerab;vuln:vulnerab;exploit:exploit|payload;payload:payload|shellcode;" \
-            "sniff:capture|sniff|packet;capture:capture|record|sniff|dump;packet:packet|traffic;traffic:traffic|packet;monitor:monitor|watch;" \
-            "log:log|journal|event;malware:malware|virus|rootkit;virus:virus|malware;rootkit:rootkit|malware;firewall:firewall|rule|block;block:block|deny|ban|drop;" \
-            "forensic:forensic|recover|carv|evidence|metadata;recover:recover|restore|carv|undelete;metadata:metadata|exif;" \
-            "encrypt:encrypt|cipher|gpg;decrypt:decrypt;website:website|url|web|site|http;web:web|http|url|site;page:page|url|path|director;hidden:hidden|brute;" \
-            "reverse:reverse|connect back;shell:shell|session|command;tunnel:tunnel|forward|proxy|pivot;proxy:proxy|tunnel;" \
-            "user:user|account;smb:smb|share|samba;share:share|smb;windows:windows|smb|ntlm|active directory;binary:binary|executable|elf"
+      syn = SYN
       ns = split(syn, sp, ";"); for (i = 1; i <= ns; i++) { split(sp[i], kv, ":"); alt[kv[1]] = kv[2] }
       for (i = 1; i <= nw; i++) { if (!(words[i] in alt)) alt[words[i]] = words[i]; nalt[i] = split(alt[words[i]], al, "|"); for (j = 1; j <= nalt[i]; j++) A_[i, j] = al[j] }
-      split("tar zip unzip gzip find du df ls cp mv rm mkdir chmod chown kill pkill killall lsof ps top curl wget sed awk grep ssh scp rsync git ping ifconfig ipconfig dig nslookup netstat open cat less head tail sort uniq wc xargs ln touch diff date crontab brew apt pip npm docker ffmpeg nmap hydra john hashcat sqlmap gobuster ffuf nikto tcpdump tshark aircrack-ng msfconsole searchsploit netexec smbclient exiftool binwalk strings yara lynis ufw iptables", core, " ")
+      split(CORE, core, " ")
       for (i in core) popular[core[i]] = 1
     }
     function score(hay, name,   i, j, hit, s) {
@@ -867,7 +1370,7 @@ cat_tools() {  # category key → its rows (only tools this system knows)
 preview() {  # kind data… → right-hand pane
   case $1 in
     T) local t=$2 info d h
-       d=$(about "$t"); h=$(brewinfo "$t" | cut -f3)
+       fx "$t"; d=$(about "$t"); h=$(brewinfo "$t" | cut -f3)
        [ -z "$h" ] && { local f; f=$(page_file "$t") && h=$(sed -n 's/^> More information: <\(.*\)>\.$/\1/p' "$f"); }
        [ -z "$h" ] && h=$(pkginfo "$t" | cut -f3)
        printf '%s%s%s%s\n' "$BO" "$B" "$t" "$X"
@@ -875,10 +1378,10 @@ preview() {  # kind data… → right-hand pane
        [ -n "$h" ] && printf '%s%s%s\n' "$S" "$h" "$X"
        echo; warn_line "$t"; status_lines "$t"; echo
        printf '%s── examples%s\n\n' "$D" "$X"
-       examples_of "$t" | head -8 | while IFS=$'\t' read -r e c; do
-         printf '%s\n' "$e" | desc_color; printf '  %s\n\n' "$(printf '%s' "$c" | cmd_color)"
+       examples_of "$t" | head -8 | ex_rows | while IFS= read -r e && IFS= read -r c && IFS= read -r cc; do
+         printf '%s\n  %s\n\n' "$e" "$cc"
        done ;;
-    E) printf '%s%s%s  %s%s%s\n\n' "$BO$B" "$2" "$X" "$F" "$(about "$2")" "$X"
+    E) fx "$2"; printf '%s%s%s  %s%s%s\n\n' "$BO$B" "$2" "$X" "$F" "$(about "$2")" "$X"
        printf '  %s\n\n' "$(printf '%s' "$3" | cmd_color)"
        is_red "$2" && { warn_line "$2"; echo; }
        installed "$2" || { status_lines "$2"; echo; }
@@ -953,7 +1456,7 @@ saved_page() {
     printf '  %scommands you fill in and use show up here too.%s\n\n' "$F" "$X"; return 0
   fi
   local sel foot='enter use   ctrl-y copy   ctrl-s save   ctrl-d delete   esc quit'
-  sel=$(saved_rows | "$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line \
+  sel=$(saved_rows | ESCDELAY=${ESCDELAY:-25} "$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line \
           --input-label=' saved · used lately ' --list-label=' ★ saved   ↺ used lately ' --preview-label=' what each part means ' \
           --ghost='filter…' --footer="$foot" \
           --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})+reload('$SELF' __savedrows)" \
@@ -1101,6 +1604,8 @@ use() {  # tldr command [tool] → ask for each value → copy → optionally ru
   esac
 }
 
+# every fzf runs with ESCDELAY=25 unless it is set: after Esc, fzf waits that long for the rest of a key's sequence
+# (100 ms by default, which made Esc feel slow). terminals send a key's sequence at once; tmux waits 10 ms, neovim 50
 FZF_LOOK=(--ansi --layout=reverse --height=100% --info=inline-right --no-scrollbar --style=full:rounded
   --pointer='▌' --marker='+' --separator='' --prompt='› '
   "${FZF_COLORS[@]}"
@@ -1116,7 +1621,7 @@ foot() {  # a newer version, if any, goes on a second footer line
 
 tool_page() {  # interactive page for one tool; returns when the user presses Esc
   local t=$1 info d h hdr sel ic dl
-  d=$(about "$t"); info=$(brewinfo "$t"); h=$(printf "%s" "$info" | cut -f3)
+  fx "$t"; d=$(about "$t"); info=$(brewinfo "$t"); h=$(printf "%s" "$info" | cut -f3)
   [ -z "$h" ] && { local f; f=$(page_file "$t") && h=$(sed -n 's/^> More information: <\(.*\)>\.$/\1/p' "$f"); }
   [ -z "$h" ] && h=$(pkginfo "$t" | cut -f3)
   local cmd; cmd=$(cmdname "$t")
@@ -1126,21 +1631,26 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
   {
     [ -n "$ic" ] && printf '%s⬇ install%s  %s%s%s\tI\t%s\t%s\0' "$A$BO" "$X" "$B" "$ic" "$X" "$ic" "$t"
     [ -z "$ic" ] && ! installed "$t" && dl=$(download_url "$t") && printf '%s⬇ download%s  %s%s%s\tW\t%s\0' "$A$BO" "$X" "$S" "$dl" "$X" "$dl"
-    examples_of "$t" | while IFS=$'\t' read -r e c; do
-      printf '%s\n  %s\tE\t%s\t%s\0' "$(printf '%s' "$e" | desc_color)" "$(printf '%s' "$c" | cmd_color)" "$t" "$c"
+    examples_of "$t" | ex_rows | while IFS= read -r e && IFS= read -r c && IFS= read -r cc; do
+      printf '%s\n  %s\tE\t%s\t%s\0' "$e" "$cc" "$t" "$c"
     done
+  } > "$CACHE/page.rows"
+  tail_rows() {   # the man page row (it may have to be fetched), cheat.sh, the website
     mantext "$cmd" >/dev/null && printf '%s≡ every option, a–z%s  %s(man %s)%s\tM\t%s\0' "$C" "$X" "$D" "$cmd" "$X" "$cmd"
     printf '%s+ more examples%s  %s(cheat.sh)%s\tC\t%s\0' "$C" "$X" "$D" "$X" "$t"
     [ -n "$h" ] && printf '%s↗ website%s  %s%s%s\tW\t%s\0' "$C" "$X" "$S" "$h" "$X" "$h"
-  } > "$CACHE/page.rows"
+  }
+  # the page opens now; the last rows (a man page may have to come from the internet) follow when they are known
+  local tl=$CACHE/page.tail tp; rm -f "$tl"
+  ( tail_rows > "$tl.tmp" 2>/dev/null; mv -f "$tl.tmp" "$tl" ) & tp=$!
   while true; do
-    sel=$("$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line --header="$hdr" --header-first \
+    sel=$(ESCDELAY=${ESCDELAY:-25} "$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line --header="$hdr" --header-first \
             --input-label=" $t " --list-label=' examples · pick one to fill it in ' --preview-label=' what each part means ' \
             --ghost='filter the examples…' --footer="$FOOT_PAGE" \
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})" \
             --bind="focus:change-footer($FOOT_PAGE)" \
             --preview="'$SELF' __preview {2} {3} {4}" --preview-window='down,45%,wrap' \
-            < "$CACHE/page.rows") || return 0
+            < <(cat "$CACHE/page.rows"; n=0; while [ ! -e "$tl" ] && [ $n -lt 2000 ]; do sleep 0.02; n=$((n + 1)); done; cat "$tl" 2>/dev/null)) || return 0
     local k v w; k=$(printf '%s' "$sel" | tail -1 | cut -f2); v=$(printf '%s' "$sel" | tail -1 | cut -f3); w=$(printf '%s' "$sel" | tail -1 | cut -f4)
     case $k in
       E) clear; use "$w" "$v"; exit 0 ;;
@@ -1159,6 +1669,7 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
          esac ;;
       W) if have open; then open "$v"; elif have xdg-open; then xdg-open "$v" >/dev/null 2>&1; fi ;;
     esac
+    wait "$tp" 2>/dev/null   # back to the page: its last rows are known by now
   done
 }
 
@@ -1167,7 +1678,7 @@ cat_page() {  # one category: its tools, enter opens a tool
   label=$(cats | awk -F'|' -v k="$key" '$1 == k { print $2 }')
   cat_tools "$key" > "$CACHE/cat.rows"
   while true; do
-    sel=$("$FZF" "${FZF_LOOK[@]}" --input-label=" $label " --list-label=' ● installed   ○ not installed ' \
+    sel=$(ESCDELAY=${ESCDELAY:-25} "$FZF" "${FZF_LOOK[@]}" --input-label=" $label " --list-label=' ● installed   ○ not installed ' \
             --preview-label=' details ' --ghost='filter…' --footer="$FOOT_HOME" \
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="focus:change-footer($FOOT_HOME)" \
             --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,50%,wrap,<56(down,45%,wrap)' < "$CACHE/cat.rows") || return 0
@@ -1178,13 +1689,16 @@ cat_page() {  # one category: its tools, enter opens a tool
 
 home() {  # the search box
   ensure; pick_fzf; locals; foot
-  local q=$* out k sel
+  local q=$* out k sel find
+  # each key runs the search engine straight from fzf: no shell script in between. Without perl or the index: the
+  # script's own search, which builds the index in the background
+  find="'$SELF' __search {q}"
+  if [ "${MANUAL_ENGINE:-}" != awk ] && ix_ok; then engine_env; export MANUAL_ONLY=; find="perl '$ENGINE' search '$IX' '$CACHE/local.txt' {q}"; fi
   while true; do
-    out=$("$FZF" "${FZF_LOOK[@]}" --disabled --print-query --query="$q" \
+    out=$(ESCDELAY=${ESCDELAY:-25} "$FZF" "${FZF_LOOK[@]}" --disabled --print-query --query="$q" \
             --input-label=' manual ' --list-label=' tools · examples · categories ' --preview-label=' details ' \
             --ghost='type a tool, or ask: how to scan open ports' --footer="$FOOT_HOME" \
-            --bind="start:reload:'$SELF' __search {q}" \
-            --bind="change:first+reload:sleep 0.05; '$SELF' __search {q}" \
+            --bind="start:reload:$find" --bind="change:first+reload:$find" \
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})" \
             --bind="focus:change-footer($FOOT_HOME)" \
             --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,50%,wrap,<56(down,45%,wrap)')
@@ -1202,7 +1716,7 @@ home() {  # the search box
 }
 
 print_page() {  # non-interactive page (for pipes)
-  local t=$1 d ic h ex; d=$(about "$t"); ex=$(examples_of "$t" 2>/dev/null)
+  local t=$1 d ic h ex; fx "$t"; d=$(about "$t"); ex=$(examples_of "$t" 2>/dev/null)
   if [ -z "$d" ] && [ -z "$ex" ] && ! pkginfo "$t" >/dev/null; then die "no page for '$t' — try: manual how <what you want to do>"; fi
   printf '%s%s%s  %s%s%s\n' "$BO$B" "$t" "$X" "$F" "$d" "$X"
   h=$(homepage_of "$t"); [ -n "$h" ] && printf '%s%s%s\n' "$S" "$h" "$X"
@@ -1210,8 +1724,8 @@ print_page() {  # non-interactive page (for pipes)
   if installed "$t"; then printf '%s● installed%s\n' "$G" "$X"
   else ic=$(install_cmd "$t"); [ -n "$ic" ] || ic=$(download_url "$t"); [ -n "$ic" ] && printf '%s○ not installed · %s%s%s\n' "$A" "$B" "$ic" "$X"; fi
   echo
-  [ -n "$ex" ] && printf '%s\n' "$ex" | while IFS=$'\t' read -r e c; do
-    printf '%s\n' "$e" | desc_color; printf '  %s\n\n' "$(printf '%s' "$c" | cmd_color)"
+  [ -n "$ex" ] && printf '%s\n' "$ex" | ex_rows | while IFS= read -r e && IFS= read -r c && IFS= read -r cc; do
+    printf '%s\n  %s\n\n' "$e" "$cc"
   done
 }
 
