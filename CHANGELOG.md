@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- On Linux, every category lists all its tools: shodan, semgrep, tfsec, kubescape and others now show how to install them without Homebrew
+- The search box works when Homebrew was installed after manual's last update
+
 ## 1.7.0
 
 - Five new categories: post-exploitation, sniffing & spoofing, social engineering, bluetooth/RFID/VoIP, reporting & notes

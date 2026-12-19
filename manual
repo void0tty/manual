@@ -2,7 +2,7 @@
 # manual — one search box for every command-line tool.
 # run  manual --help  for everything it does.   https://github.com/void0tty/manual   MIT
 # tldr pages: CC BY 4.0
-VERSION=1.7.0
+VERSION=1.7.1
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -629,6 +629,14 @@ volatility3|Analyse a memory dump: processes, network connections, injected code
 capa|Tell what a program can do (persistence, keylogging, networking…) from the file alone|https://github.com/mandiant/capa|pipx install flare-capa||
 floss|Pull hidden and obfuscated strings out of malware|https://github.com/mandiant/flare-floss|pipx install flare-floss||
 dockle|Check a container image against security best practices|https://github.com/goodwithtech/dockle|download: https://github.com/goodwithtech/dockle/releases||
+shodan|Search Shodan from the terminal: exposed devices, open ports, service banners (needs a free API key)|https://cli.shodan.io|pipx install shodan||
+ntopng|Watch network traffic in a web dashboard: top hosts, protocols, flows|https://www.ntop.org/products/traffic-analysis/ntop/|download: https://packages.ntop.org||
+scoutsuite|Audit the security settings of AWS, Azure and Google Cloud accounts; the command is scout|https://github.com/nccgroup/ScoutSuite|pipx install scoutsuite||scout
+semgrep|Find bugs and security problems in source code, with rules that look like the code|https://semgrep.dev|pipx install semgrep||
+tfsec|Find security problems in Terraform code|https://github.com/aquasecurity/tfsec|go install github.com/aquasecurity/tfsec/cmd/tfsec@latest||
+kube-bench|Check a Kubernetes cluster against the CIS security benchmark|https://github.com/aquasecurity/kube-bench|download: https://github.com/aquasecurity/kube-bench/releases||
+kubescape|Scan Kubernetes clusters and manifests for security risks|https://kubescape.io|download: https://github.com/kubescape/kubescape/releases||
+dependency-check|Find the libraries in a project that have known vulnerabilities (OWASP)|https://owasp.org/www-project-dependency-check/|download: https://github.com/jeremylong/DependencyCheck/releases||
 EOF
 }
 extra() {  # name → its extras row
@@ -688,6 +696,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
   [ -e "$CACHE/local.txt" ] || locals
   [ -s "$DATA/pkgs.search.tsv" ] && pkgf=$DATA/pkgs.search.tsv
   local cmdf=""; [ -s "$DATA/commands.tsv" ] && cmdf=$DATA/commands.tsv
+  local brewf=""; [ -n "$HB" ] && [ -s "$DATA/brew.txt" ] && brewf=$DATA/brew.txt   # awk stops at a missing file
   cats > "$CACHE/cats.txt"
   extras | awk -F'|' '{ print $1 "\textra\t" $2 }' > "$CACHE/extra.pkgs.search.tsv"
   awk -F'\t' -v q="$q" -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" '
@@ -846,7 +855,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
         else if (z[1] == "P" && !(z[2] in shown)) { prow(z[2], z[3]); shown[z[2]] = 1 }
       }
       for (i = 1; i <= a3 && i <= 60; i++) row(r3[i])
-    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${HB:+"$DATA/brew.txt"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$CACHE/extra.pkgs.search.tsv" "$DATA/examples.tsv" 2>/dev/null
+    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${brewf:+"$brewf"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$CACHE/extra.pkgs.search.tsv" "$DATA/examples.tsv" 2>/dev/null
 }
 
 cat_tools() {  # category key → its rows (only tools this system knows)
