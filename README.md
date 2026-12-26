@@ -94,6 +94,10 @@ command that installs it (brew, apt, dnf, pacman, apk), and installing always as
 named unlike its package still finds it: `msfconsole` → `metasploit-framework`, `searchsploit` →
 `exploitdb`, `7z` → `7zip` (44,000+ commands, mapped from the Kali/Debian archive).
 
+**Never stuck on an old example.** Examples come from tldr and can be older than your version. An installed
+tool has a "help of your version" row that shows its own `--help`, and a command whose program is missing
+is never run: you get the way to install it instead.
+
 **Quick copy.** **Ctrl+Y** copies whatever is highlighted: an example command, or an install command.
 
 **Your own cheatsheet.** **Ctrl+S** saves the highlighted command. `manual saved` lists what you saved

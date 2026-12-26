@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.9.0
+
+- A command whose program is not installed is no longer offered to run (it ended in "command not found", exit 127): manual says what is missing and how to get it
+- Installed tools have a new row, "help of your version": it shows the tool's own `--help`. The examples come from tldr and can be older than your version; when one fails, manual points there
+- Pages about a part of a program (`git commit`, `docker run`) say installed when the program is, and install the right package
+- `explain` reads a line as the shell does: quotes, `a;b`, `a|b`, `>file`, `$(…)`, comments, `VAR=x command`, `/bin/ls`, loops, `sudo -u user`, `find -exec`, and subcommands of any depth
+- Copied and filled-in commands keep real braces: `docker inspect -f '{{.Id}}'` no longer comes out as `\{\{.Id\}\}`; examples with nested braces fill in correctly
+- Saved commands with a backslash can be deleted, and are saved once
+- No more false warnings for names with a dash (`rm my-file`)
+- Install never runs a command for another system (apt on a Mac); Homebrew aliases are known (7zip → sevenzip)
+- An unknown name opens the search box, an unknown option says so, and man pages are read again after a week
+- Two windows open at once no longer mix their pages
+
 ## 1.8.0
 
 - Instant: each key updates the results in ~15 ms, down from 130–440 ms. A search index is built once per update; the results are the same, row for row

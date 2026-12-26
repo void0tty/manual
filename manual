@@ -2,7 +2,7 @@
 # manual — one search box for every command-line tool.
 # run  manual --help  for everything it does.   https://github.com/void0tty/manual   MIT
 # tldr pages: CC BY 4.0
-VERSION=1.8.0
+VERSION=1.9.0
 set -o pipefail
 
 DATA=${MANUAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/manual}
@@ -208,6 +208,7 @@ update() {
   fi
   pkg_index
   cmd_index
+  subs_index
   ix_build || true
   printf '%s  %s tldr pages · %s examples · %s packages ready%s\n' "$G" "$(wc -l < "$DATA/tools.tsv" | tr -d ' ')" \
     "$(wc -l < "$DATA/examples.tsv" | tr -d ' ')" "$([ -s "$DATA/pkgs.tsv" ] && wc -l < "$DATA/pkgs.tsv" | tr -d ' ' || echo 0)" "$X" >&2
@@ -286,11 +287,31 @@ index() {
   mv "$DATA/tools.tsv.tmp" "$DATA/tools.tsv"; mv "$DATA/examples.tsv.tmp" "$DATA/examples.tsv"; rm -f "$DATA/files.txt"
 }
 
+# subs.tsv: pages about a part of a program: name, program, the words you type (git-commit, git, git commit).
+# a page that is also a package of its own (git-lfs, docker-compose) is a program, not a part
+subs_index() {
+  local d
+  for d in "$PAGES/$PLAT" "$PAGES/common" "$PAGES"/*/; do d=${d%/}; [ -d "$d" ] && find "$d" -name '*-*.md'; done |
+    awk -F'\t' -v P1="$DATA/brew.txt" -v P2="$DATA/pkgs.tsv" '
+      BEGIN { while ((getline l < P1) > 0) { split(l, a, "\t"); own[a[1]] = 1 } while ((getline l < P2) > 0) { split(l, a, "\t"); own[a[1]] = 1 } }
+      { f = $0; n = f; sub(/.*\//, "", n); sub(/\.md$/, "", n); if (n in seen) next; seen[n] = 1; if (n in own) next
+        l = ""; getline l < f; close(f); sub(/^# +/, "", l); sub(/ +$/, "", l)
+        p = l; sub(/ .*/, "", p); if (p != l && index(n, tolower(p) "-") == 1) print n "\t" p "\t" l }' > "$DATA/subs.tsv.tmp"
+  mv "$DATA/subs.tsv.tmp" "$DATA/subs.tsv"
+}
+prog_of() {  # tool → the program it needs: git for git-commit, else the tool itself
+  awk -F'\t' -v t="$1" '$1 == t { print $2; f = 1; exit } END { if (!f) print t }' "$DATA/subs.tsv" 2>/dev/null | grep . || printf '%s\n' "$1"
+}
+typed() {  # tool → what you type to run it: git commit for git-commit
+  awk -F'\t' -v t="$1" '$1 == t { print $3; f = 1; exit } END { exit !f }' "$DATA/subs.tsv" 2>/dev/null || cmdname "$1"
+}
+
 ensure() {
   if [ ! -s "$DATA/tools.tsv" ]; then
     printf '\n  %sfirst run: getting the offline data (one time, ~25 MB)%s\n' "$B" "$X" >&2
     update
   fi
+  [ -e "$DATA/subs.tsv" ] || subs_index      # data downloaded by an older version
 }
 
 # fzf 0.65+ is needed (multi-line entries, labels, footer); an older or missing one gets a private copy
@@ -325,6 +346,7 @@ locals() {  # commands on this machine, refreshed hourly (or now: locals force)
 }
 
 page_file() {  # tool → its tldr page
+  case $1 in */*|"") return 1 ;; esac
   local t p; t=$(printf '%s' "$1" | tr 'A-Z ' 'a-z-')
   for p in "$PLAT" common linux osx freebsd openbsd netbsd sunos windows android; do
     [ -f "$PAGES/$p/$t.md" ] && { printf '%s\n' "$PAGES/$p/$t.md"; return; }
@@ -336,6 +358,7 @@ NET_FLAG=$CACHE/net/.offline
 net_down() { [ -e "$NET_FLAG" ] && [ -z "$(find "$NET_FLAG" -mmin +2 2>/dev/null)" ]; }   # failed < 2 min ago
 fetch() {  # key url → cached file (7 days). a real "not found" from the server is remembered;
            # a network failure is not, so going offline once never hides anything later.
+  case $1 in *[!A-Za-z0-9._+@-]*|.*) return 1 ;; esac       # no tool has such a name: nothing to look up
   local f=$CACHE/net/$1 rc
   if [ ! -e "$f" ] || [ -n "$(find "$f" -mtime +7 2>/dev/null)" ]; then
     net_down && return 1
@@ -373,22 +396,26 @@ cmdname() {  # brew name → command it installs (ripgrep → rg)
   echo "$1"
 }
 
-installed() { local c; c=$(extra "$1" | cut -d'|' -f6); [ -n "$c" ] && have "$c" && return 0
+installed() { local c; c=$(prog_of "$1"); [ "$c" != "$1" ] && { installed "$c"; return; }; c=$(extra "$1" | cut -d'|' -f6); [ -n "$c" ] && have "$c" && return 0
   have "$(cmdname "$1")" || { [ -n "$HB" ] && { [ -e "$HB/opt/$1" ] || [ -e "$HB/Caskroom/$1" ]; }; }; }
 
 mantext() {  # command → plain-text man page path: local, else online (arch linux, then debian)
   local f=$CACHE/man/$1.txt
-  [ -s "$f" ] && { echo "$f"; return; }
-  case $1 in */*|.*|"") return 1 ;; esac
+  case $1 in */*|.*|-*|"") return 1 ;; esac
+  if [ -s "$f" ]; then
+    [ -z "$(find "$f" -mtime +7 2>/dev/null)" ] && { echo "$f"; return; }
+    man -w "$1" >/dev/null 2>&1 || net_down || rm -f "$f"        # a week old: read it again, the tool may be newer now
+  fi
   if man -w "$1" >/dev/null 2>&1; then
-    MANWIDTH=100 man "$1" 2>/dev/null | plain > "$f"
+    MANWIDTH=100 man "$1" 2>/dev/null | plain > "$f.$$"
+    if [ -s "$f.$$" ]; then mv "$f.$$" "$f"; else rm -f "$f.$$"; fi
   elif [ ! -e "$f.miss" ] || [ -n "$(find "$f.miss" -mtime +7 2>/dev/null)" ]; then
     local o; o=$(fetch "$1.arch" "https://man.archlinux.org/man/$1.txt") && cp "$o" "$f"
     if [ ! -s "$f" ]; then
       local e; net_down || e=$(curl -sS -o /dev/null -w '%{url_effective}' -L --connect-timeout 5 --max-time 15 "https://manpages.debian.org/$1.1" 2>/dev/null)
       case $e in *.html) o=$(fetch "$1.deb" "${e%.html}.gz") && render_roff "$o" | plain > "$f" ;; esac
     fi
-    [ -s "$f" ] || { rm -f "$f"; net_down || : > "$f.miss"; }
+    [ -s "$f" ] && rm -f "$f.miss" || { rm -f "$f"; net_down || : > "$f.miss"; }
   fi
   [ -s "$f" ] && echo "$f"
 }
@@ -400,8 +427,17 @@ render_roff() {
 }
 
 # ---------------------------------------------------------------- rendering
+# tldr marks values to fill in as {{value}}; braces that belong to the command are written \{\{ \}\}. While a command is
+# worked on, those real braces are the two characters LB and RB. A value may hold braces too: {{path/{a,b}}}
+LB=$'\001' RB=$'\002'
+OPT_RE='\{\{\[([^]|]*)\|[^]]*\]\}\}'               # {{[-a|--all]}}
+VAL_RE='\{\{([^}]*(\}[^}]+)*\}*)\}\}'               # {{value}}
+KEEP="s/\\\\\{\\\\\{/$LB/g; s/\\\\\}\\\\\}/$RB/g; s/$OPT_RE/\\1/g"      # sed: real braces → LB RB, options → the short one
+BACK="s/$LB/{{/g; s/$RB/}}/g"                             # sed: LB RB → braces
+raw2tldr() { printf '%s' "$1" | sed -E 's/\{\{/\\{\\{/g; s/\}\}/\\}\\}/g'; }     # a typed command: all its braces are real
+tldr2raw() { printf '%s' "$1" | sed -E "$KEEP; s/$VAL_RE/\1/g; $BACK"; }       # an example with its values left as they are
 cmd_color() {  # tldr command → colored ({{[-a|--all]}} → -a, {{value}} → blue)
-  sed -E "s/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g; s/\{\{([^}]*)\}\}/${S}\1${B}/g; s/^/${B}/; s/\$/${X}/"
+  sed -E "$KEEP; s/$VAL_RE/${S}\1${B}/g; $BACK; s/^/${B}/; s/\$/${X}/"
 }
 desc_color() { sed -E "s/\[([a-zA-Z])\]/${U}\1${NU}/g; s/^/${F}/; s/\$/${X}/"; }
 ex_rows() {  # "desc TAB command" lines → 3 lines each: desc_color of the desc, the command, cmd_color of it.
@@ -422,7 +458,7 @@ b
 }
 s/^[^$T]*$T+//
 H
-s/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g; s/\{\{([^}]*)\}\}/${S}\1${B}/g; s/^/${B}/; s/\$/${X}/
+$KEEP; s/$VAL_RE/${S}\1${B}/g; $BACK; s/^/${B}/; s/\$/${X}/
 H
 x"
 }
@@ -486,6 +522,17 @@ SHELLWORDS='|=pipe: the output of the left side becomes the input of the right s
 <=read the input from a file
 2>=send error messages into a file
 2>&1=send error messages to the same place as normal output
+>&2=send this output to where error messages go
+2>>=add error messages to the end of a file
+&>=write the output and the error messages into a file
+&>>=add the output and the error messages to the end of a file
+>|=write the output into a file, even when it is protected from overwriting
+<<<=give the text that follows as input
+<<=read the lines that follow as input, until the word given here
+|&=pipe: the output and the error messages of the left side become the input of the right side
+(=start of a group that runs in its own shell
+)=end of the group
+;;=end of this case
 sudo=run as administrator (root); asks for your password
 $(…)=run the command inside and put its output here
 *=wildcard: matches any characters in a file name
@@ -494,23 +541,23 @@ $(…)=run the command inside and put its output here
 danger() {  # command line → "skull<TAB>why" (destroys things) or "care<TAB>why" (be careful), else nothing
   printf '%s' " $* " | tr '\t\n' '  ' | awk '{
     l = $0; d = "(/dev/(r?disk[0-9]|sd[a-z]|hd[a-z]|vd[a-z]|nvme[0-9]|mmcblk[0-9]|xvd[a-z]))"
-    rec = (l ~ /[ ;&|(]rm [^;&|]*(-[a-zA-Z]*[rR]|--recursive)/)
+    rec = (l ~ /[ ;&|(]rm ([^;&|]* )?(-[a-zA-Z]*[rR]|--recursive)/)
     if (l ~ /:\(\) *\{ *: *\| *: *& *\} *; *:/) { print "skull\tfork bomb: it copies itself until the computer freezes"; exit }
     if (rec && (l ~ /--no-preserve-root/ || l ~ /[ ](\/|\/\*|~|~\/|~\/\*|\$HOME|\$HOME\/|\$HOME\/\*|"\$HOME"|\/(bin|boot|etc|lib|usr|var|sbin|opt|home|root|Users|System|Library|Applications)\/?\*?)[ ;&|)]/)) {
       print "skull\tdeletes your whole system or your home folder, for good"; exit }
     if (l ~ ("[ ;&|(]dd [^;&|]*of= *\"?" d) || l ~ ("> *\"?" d)) { print "skull\twrites straight onto a disk: everything on it is replaced"; exit }
     if (l ~ /[ ;&|(](mkfs[.a-z0-9]*|wipefs|newfs[_a-z]*) / || l ~ /diskutil +(erase|zeroDisk|randomDisk|secureErase|reformat|partitionDisk)/) { print "skull\tformats or wipes a drive: everything on it is erased"; exit }
     if (l ~ /[ ;&|(]shred [^;&|]*\/dev\//) { print "skull\toverwrites a whole drive so nothing can be recovered"; exit }
-    if (l ~ /[ ;&|(](chmod|chown|chgrp) [^;&|]*-[a-zA-Z]*R[^;&|]* (\/|\/\*|~|\$HOME|\/(etc|usr|bin|var|System|Library))[ ;&|)]/) { print "skull\tchanges every file on the system: it can stop it from starting"; exit }
+    if (l ~ /[ ;&|(](chmod|chown|chgrp) ([^;&|]* )?(-[a-zA-Z]*R|--recursive)[^;&|]* (\/|\/\*|~|\$HOME|\/(etc|usr|bin|var|System|Library))[ ;&|)]/) { print "skull\tchanges every file on the system: it can stop it from starting"; exit }
     if (l ~ /[ ;&|(]kill +-(9|KILL|SIGKILL) +-1[ ;&|)]/ || l ~ /[ ;&|(]killall5? +-9 [ ;&|)]/) { print "skull\tkills every program you are running at once"; exit }
     if (l ~ /[ ;&|(]mv [^;&|]* \/dev\/null[ ;&|)]/) { print "skull\tmoves the file into nothing: it is gone"; exit }
     if (l ~ /(curl|wget)[^|;&]*\| *(sudo +)?(ba|z|da|k|fi)?sh[ ;&|)]/) { print "care\truns a script from the internet without showing it to you first: only for sources you trust"; exit }
     if (rec) { print "care\tdeletes files and whole folders for good, without asking (they do not go to the Trash)"; exit }
-    if (l ~ /[ ;&|(]rm [^;&|]*-[a-zA-Z]*f/) { print "care\tdeletes for good, without asking (not to the Trash)"; exit }
+    if (l ~ /[ ;&|(]rm ([^;&|]* )?(-[a-zA-Z]*f|--force)/) { print "care\tdeletes for good, without asking (not to the Trash)"; exit }
     if (l ~ /[ ;&|(]shred /) { print "care\toverwrites the file so it can never be recovered"; exit }
     if (l ~ /git +reset [^;&|]*--hard/) { print "care\tthrows away every change you have not committed"; exit }
-    if (l ~ /git +clean [^;&|]*-[a-zA-Z]*f/) { print "care\tdeletes every file git does not track: new work can be lost"; exit }
-    if (l ~ /git +push [^;&|]*(--force|-f[ ;&|)])/) { print "care\toverwrites the history on the server: other peoples commits can be lost"; exit }
+    if (l ~ /git +clean ([^;&|]* )?(-[a-zA-Z]*f|--force)/) { print "care\tdeletes every file git does not track: new work can be lost"; exit }
+    if (l ~ /git +push ([^;&|]* )?(--force|-[a-zA-Z]*f[a-zA-Z]*[ ;&|)])/) { print "care\toverwrites the history on the server: other peoples commits can be lost"; exit }
     if (l ~ /[ ;&|(]find [^;&|]*-delete/) { print "care\tdeletes every file it finds, without asking"; exit }
     if (l ~ /(iptables|ip6tables|nft) +(-F|--flush|flush)/ || l ~ /ufw +(disable|reset)/) { print "care\tremoves the firewall rules: the machine is left open"; exit }
     if (l ~ /[ ;&|(](fdisk|gdisk|parted|sfdisk) /) { print "care\tedits disk partitions: one mistake erases a drive"; exit }
@@ -527,7 +574,8 @@ danger_line() {  # command line → a red or yellow warning line, when it is ris
 }
 
 flagdoc() {  # flag manfile → one-line description from the man page
-  awk -v f="$1" '
+  flag=$1 awk '
+    BEGIN { f = ENVIRON["flag"] }
     function ind(s) { match(s, /^ */); return RLENGTH }
     function try(line,   t, head, h, n, a, i, x) {
       t = line; sub(/^[ \t]+/, "", t); orl = 0
@@ -535,8 +583,9 @@ flagdoc() {  # flag manfile → one-line description from the man page
       if (substr(t, 1, 1) != "-") return 0
       head = t; rest = ""
       if (match(t, /(\t|   +)/)) { head = substr(t, 1, RSTART - 1); rest = substr(t, RSTART + RLENGTH) }
-      if (length(head) > 70) return 0
-      h = head; gsub(/[,|]/, " ", h); n = split(h, a, " ")
+      if (length(head) > 110) return 0
+      h = head; if (index(h, "[no-]")) { x = h; gsub(/\[no-\]/, "", h); gsub(/\[no-\]/, "no-", x); h = h " " x }   # --[no-]force
+      gsub(/[,|]/, " ", h); n = split(h, a, " ")
       for (i = 1; i <= n; i++) { x = a[i]; sub(/[=\[].*/, "", x); if (x == f) { base = ind(line); out = rest; cnt = 0; if (orl) { base--; out = orl }; return 1 } }
       return 0
     }
@@ -551,72 +600,206 @@ flagdoc() {  # flag manfile → one-line description from the man page
     END { if (found && out != "") done() }' "$2"
 }
 
-explain() {  # command line → what each part does
-  local line=$*
-  danger_line "$line"
-  # keep each {{placeholder}} as one word, resolve {{[-a|--all]}} to -a
-  line=$(printf '%s' "$line" | sed -E 's/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g' |
-         awk '{ o = ""; inp = 0; n = length($0)
-                for (i = 1; i <= n; i++) { c = substr($0, i, 1)
-                  if (substr($0, i, 2) == "{{") inp = 1
-                  if (substr($0, i, 2) == "}}") inp = 0
-                  o = o ((inp && c == " ") ? "\037" : c) } print o }')
-  local -a w; read -r -a w <<< "$line"
-  local cmd="" man="" pos=0 tok i desc sub doc k
-  for ((i = 0; i < ${#w[@]}; i++)); do
-    tok=${w[i]}; desc=""
-    k=$(printf '%s\n' "$SHELLWORDS" | awk -v t="$tok" 'index($0, t "=") == 1 { print substr($0, length(t) + 2); exit }')
-    if [ -n "$k" ]; then
-      printf "  ${C}%-24s${X} ${F}%s${X}\n" "$tok" "$k"
-      case $tok in '|'|'||'|'&&'|';'|'&'|sudo) cmd=""; man="" ;; esac
+shtok() {  # command line → its parts, one per line: "O <operator>", "W <word>" or "C <comment>", read as the shell reads them
+  printf '%s\n' "$1" | awk '
+    function out(k, t) { gsub(/[\n\t]/, " ", t); print k "\t" t; last = k t }
+    function flush() { if (has) out("W", w); w = ""; has = 0 }
+    function take(e) { if (e > n) e = n; w = w substr(s, i, e - i + 1); has = 1; i = e + 1 }
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+      n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1); t = substr(s, i, 2)
+        if (t == "{{" && (j = index(substr(s, i + 2), "}}"))) { e = i + j + 2; while (substr(s, e + 1, 1) == "}") e++; take(e); continue }
+        if (t == "\\\n") { i += 2; continue }
+        if (c == "\\") { take(i + 1); continue }
+        if (c == "\047" || c == "`") { j = index(substr(s, i + 1), c); take(j ? i + j : n); continue }
+        if (c == "\"") { e = i + 1; while (e <= n && (d = substr(s, e, 1)) != "\"") e += (d == "\\" ? 2 : 1); take(e); continue }
+        if (t == "$(" || t == "<(" || t == ">(" || t == "${") {
+          o = substr(t, 2, 1); z = (o == "(" ? ")" : "}"); p = 1; e = i + 2
+          while (e <= n) { d = substr(s, e, 1); if (d == o) p++; else if (d == z && --p == 0) break; e++ }
+          take(e); continue }
+        if (c == " " || c == "\t") { flush(); i++; continue }
+        if (c == "\n") { flush(); if (last != "" && last !~ /^O(;|;;|&|&&|\|\||\||\()$/) out("O", ";"); i++; continue }
+        if (c == "#" && !has) { r = substr(s, i); j = index(r, "\n"); if (j) r = substr(r, 1, j - 1); out("C", r); i += length(r); continue }
+        r = substr(s, i, 5)
+        if (!has && r ~ /^[0-9][<>]/ && match(r, /^[0-9](>&[0-9-]|>>|>\||<<<|<<-?|>|<)/) ||
+            match(r, /^(&>>|&>|>&[0-9-]|>&|\|\||&&|\|&|\||;;|;|&|<<<|<<-|<<|<&[0-9-]|<>|>>|>\||>|<|\(|\))/)) {
+          if (c == "(" && has) { take(i); continue }                 # name() of a function
+          j = RLENGTH; flush(); out("O", substr(s, i, j)); i += j; continue }
+        take(i)
+      }
+      flush()
+    }'
+}
+programs() {  # command line → the programs it starts, one per line (sudo apt install x | tee y → sudo apt tee)
+  local k t cmd="" skip="" redir=""
+  while IFS=$'\t' read -r k t; do
+    case $k in
+      C) continue ;;
+      O) case $t in *[\<\>]*) redir=1; case $t in *'>&'[0-9-]|*'<&'[0-9-]) redir="" ;; esac ;; ')') ;; *) cmd=""; skip="" ;; esac; continue ;;
+    esac
+    [ -n "$redir" ] && { redir=""; continue; }
+    [ -n "$cmd" ] && continue
+    [ -n "$skip" ] && { skip=""; continue; }
+    case $t in
+      if|then|elif|else|while|until|do|time|'!'|'{') continue ;;
+      done|fi|'esac'|'}'|for|case|select|function|'[['|*'()') cmd=$t; continue ;;
+      -[ugpCDhrtTR]) skip=1; continue ;;                                # an option of sudo that takes a value
+      -*) continue ;;
+      [A-Za-z_]*=*) [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]] && continue ;;
+    esac
+    t=${t//[\"\'\\]/}
+    case $t in *[\$\`\{]*) cmd=$t; continue ;; esac                         # only known when it runs
+    printf '%s\n' "$t"
+    case $t in sudo|doas|env|nohup|command|exec) ;; *) cmd=$t ;; esac
+  done < <(shtok "$1")
+}
+runnable() {  # program → can your shell start it? (its own commands count too: autoload in zsh, abbr in fish)
+  # shellcheck disable=SC2088  # a ~ as it was typed
+  case $1 in "~/"*) [ -x "$HOME/${1#\~/}" ]; return ;; esac
+  have "$1" && return 0
+  # shellcheck disable=SC2016  # for the other shell to read
+  case ${SHELL##*/} in
+    fish) fish -c 'type -q -- $argv[1]' "$1" >/dev/null 2>&1 ;;
+    zsh)  "$SHELL" -c 'command -v -- "$1"' zsh "$1" >/dev/null 2>&1 ;;
+    *)    return 1 ;;
+  esac
+}
+
+is_part() {  # git-commit → is there such a subcommand?
+  page_file "$1" >/dev/null || man -w "$1" >/dev/null 2>&1 || compgen -G "$PAGES/*/$1-*.md" >/dev/null
+}
+part() {  # colour  word  text
+  printf "  %s%-24s${X} ${F}%s${X}\n" "$1" "$2" "$3"
+}
+explain() { explain_tldr "$(raw2tldr "$*")"; }   # a command as typed: {{ }} in it are real braces
+explain_tldr() {  # command line → what each part does. {{value}} is a value to fill in
+  local line; line=$(printf '%s' "$1" | sed -E "$KEEP")
+  danger_line "$(printf '%s' "$line" | sed -E "s/$VAL_RE/\1/g; $BACK")"
+  local cmd="" man="" sub="" prev="" redir="" wrap="" exec_man="" kind tok show base desc doc k m ph name ob='{{' cb='}}'
+  while IFS=$'\t' read -r kind tok; do
+    show=$tok ph=""
+    if [[ $tok =~ $VAL_RE ]]; then ph=1; [ "${BASH_REMATCH[0]}" = "$tok" ] && ph=all; show=$(printf '%s' "$tok" | sed -E "s/$VAL_RE/\1/g"); fi
+    tok=${tok//$LB/$ob}; tok=${tok//$RB/$cb}; show=${show//$LB/$ob}; show=${show//$RB/$cb}
+    if [ "$kind" = C ]; then part "$D" "$tok" "a comment: the shell skips it"; continue; fi
+    if [ "$kind" = O ]; then
+      k=$(op_doc "$tok"); part "$C" "$tok" "$k"
+      case $tok in
+        *'>&'[0-9-]|*'<&'[0-9-]) ;;
+        *[\<\>]*) redir=$tok ;;
+        ')') ;;
+        *) cmd="" man="" sub="" wrap="" ;;
+      esac
+      prev=""; continue
+    fi
+    if [ -n "$redir" ]; then
+      case $redir in *'<<<') k="the text it reads" ;; *'<<'*) k="the word that ends the input" ;; *) k="the file" ;; esac
+      if [ -n "$ph" ]; then part "$S" "$show" "$k"; else part "$B" "$show" "$k"; fi; redir=""; continue
+    fi
+    if [ -z "$cmd" ] && [ -n "$wrap" ] && [ "$prev" = value ]; then part "$B" "$show" "the value of that option"; prev=""; continue; fi
+    if [ -z "$cmd" ] && [ -n "$wrap" ] && [[ $tok == -* ]]; then       # sudo -u user command
+      m=$(mantext "$wrap"); doc=""; [ -n "$m" ] && doc=$(flagdoc "${tok%%=*}" "$m")
+      part "$B" "$show" "${doc:-${D}option of $wrap}"
+      case $wrap:$tok in sudo:-[ugpCDhrtTR]|doas:-[uC]|env:-[uCS]) prev=value ;; esac
       continue
     fi
-    case $tok in
-      '{{'*) tok=${tok#\{\{}; tok=${tok%\}\}}; tok=$(printf '%s' "$tok" | tr '\037' ' ')
-             printf "  ${S}%-24s${X} ${F}%s${X}\n" "$tok" "← put your own value here"; continue ;;
-    esac
     if [ -z "$cmd" ]; then
-      cmd=$tok; man=$(mantext "$cmd"); pos=0
-      desc=$(about "$cmd")
-      printf "  ${BO}${B}%-24s${X} ${F}%s${X}\n" "$cmd" "${desc:-command}"
-      continue
+      case $tok in
+        if|then|elif|else|while|until|do|time|'!'|'{') part "$C" "$tok" "$(key_doc "$tok")"; continue ;;
+        done|fi|'esac'|'}'|for|case|select|'[[') part "$C" "$tok" "$(key_doc "$tok")"; cmd=$tok; continue ;;
+      esac
+      if [[ $tok =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]]; then part "$B" "$show" "sets ${tok%%[+=]*} for what follows"; continue; fi
     fi
-    pos=$((pos + 1))
+    if [ "$ph" = all ]; then
+      part "$S" "$show" "← put your own value here"; [ -z "$cmd" ] && cmd=$show; prev=""; continue
+    fi
+    if [ -z "$cmd" ] || case $prev in -exec|-execdir|-ok|-okdir) true ;; *) false ;; esac; then
+      name=$show
+      case $name in \"*\"|\'*\') name=${name:1:${#name}-2} ;; '\'*) name=${name#?} ;; esac
+      base=${name##*/}
+      if [ -n "$cmd" ]; then exec_man=$man; fi
+      [ -n "$exec_man" ] || cmd=$base
+      man=$(mantext "$base"); sub=$base; desc=$(about "$base")
+      if [ -z "$desc" ]; then
+        case $name in
+          *[\$\`]*) desc="known only when it runs" ;;
+          */*) desc="runs this file" ;;
+          *) desc="command" ;;
+        esac
+      fi
+      [ "$base" = sudo ] && desc="run as administrator (root); asks for your password"
+      part "$BO$B" "$show" "$desc"
+      case $base in sudo|doas|env|nohup|command|exec) wrap=$base; cmd="" man="" sub="" ;; esac
+      prev=""; continue
+    fi
     case $tok in
-      -*)
-        doc=""; [ -n "$man" ] && doc=$(flagdoc "${tok%%=*}" "$man")
-        if [ -z "$doc" ] && [[ $tok =~ ^-([a-zA-Z])([0-9]+)$ ]] && [ -n "$man" ]; then  # -v1, -T4 → option -v with value 1
-          doc=$(flagdoc "-${BASH_REMATCH[1]}" "$man")
-          printf "  ${B}%-24s${X} ${F}%s${X}\n" "$tok" "${doc:+${D}value ${BASH_REMATCH[2]} for -${BASH_REMATCH[1]}: ${F}}${doc:-${D}option (no man page entry found)}"
-          continue
-        fi
-        if [ -z "$doc" ] && [[ $tok =~ ^-[a-zA-Z0-9]{2,}$ ]] && [ -n "$man" ]; then   # -xzvf → -x -z -v -f
-          printf "  ${B}%-24s${X} ${D}%s${X}\n" "$tok" "short options joined together:"
-          local j ch
-          for ((j = 1; j < ${#tok}; j++)); do
-            ch=${tok:j:1}; doc=$(flagdoc "-$ch" "$man")
-            printf "    ${B}%-22s${X} ${F}%s${X}\n" "-$ch" "${doc:-(not in the man page)}"
-          done
-          continue
-        fi
-        printf "  ${B}%-24s${X} ${F}%s${X}\n" "$tok" "${doc:-${D}option (no man page entry found)}" ;;
-      *)
-        if [ "$pos" = 1 ] && man -w "$cmd-$tok" >/dev/null 2>&1; then        # git commit → git-commit
-          sub=$(about "$cmd-$tok")
-          printf "  ${BO}${B}%-24s${X} ${F}%s${X}\n" "$tok" "subcommand${sub:+: $sub}"
-          man=$(mantext "$cmd-$tok")
-        elif [ "$pos" = 1 ] && [[ $tok =~ ^[a-zA-Z]{2,5}$ ]] && [ -n "$man" ] && case $cmd in tar|ps|ar) true ;; *) false ;; esac; then
-          printf "  ${B}%-24s${X} ${D}%s${X}\n" "$tok" "old-style options without a dash:"
-          local j ch
-          for ((j = 0; j < ${#tok}; j++)); do
-            ch=${tok:j:1}; doc=$(flagdoc "-$ch" "$man")
-            printf "    ${B}%-22s${X} ${F}%s${X}\n" "$ch" "${doc:-(not in the man page)}"
-          done
-        else
-          printf "  ${B}%-24s${X} ${D}%s${X}\n" "$tok" "argument"
-        fi ;;
+      '{}') part "$B" "$tok" "each file that is found"; prev=""; continue ;;
+      '\;'|"';'"|+) if [ -n "$exec_man" ]; then part "$C" "$tok" "end of the command that $cmd runs"; man=$exec_man exec_man=""; prev=""; continue; fi ;;
+      '*') part "$C" "$tok" "wildcard: matches any characters in a file name"; prev=""; continue ;;
+      '~') part "$C" "$tok" "your home folder"; prev=""; continue ;;
+      '$('*|'`'*) part "$C" "$show" "runs the command inside and puts its output here"; prev=""; continue ;;
+      '<('*) part "$C" "$show" "runs the command inside; its output is read like a file"; prev=""; continue ;;
     esac
+    case $tok in
+      --) part "$B" "--" "end of the options: what follows is never read as one"; sub="" ;;
+      -?*) explain_flag "$show" "$man" ;;
+      -) part "$B" "-" "standard input or output, instead of a file" ;;
+      *)
+        if [ -n "$sub" ] && [[ $tok =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] && is_part "$sub-$tok"; then      # git commit → git-commit
+          sub=$sub-$tok; desc=$(awk -F'\t' -v t="$sub" '$1 == t { print $3; exit }' "$DATA/tools.tsv")
+          part "$BO$B" "$tok" "subcommand${desc:+: $desc}"
+          m=$(mantext "$sub") && [ -n "$m" ] && man=$m
+          prev=""; continue
+        fi
+        if [ "$sub" = "$cmd" ] && [[ $tok =~ ^[a-zA-Z]{2,5}$ ]] && [ -n "$man" ] && case $cmd in tar|ps|ar) true ;; *) false ;; esac; then
+          printf "  ${B}%-24s${X} ${D}%s${X}\n" "$tok" "old-style options without a dash:"
+          letters "$tok" "" "$man"
+        elif [ -n "$ph" ]; then part "$S" "$show" "← put your own value here"
+        else part "$B" "$show" "${D}argument"; fi
+        case $prev in -*) ;; *) sub="" ;; esac ;;                          # git -C dir commit: still looking for the subcommand
+    esac
+    prev=$tok
+  done < <(shtok "$line")
+}
+op_doc() {  # operator → what it does
+  local d; d=$(printf '%s\n' "$SHELLWORDS" | op="$1" awk 'BEGIN { t = ENVIRON["op"] "=" } index($0, t) == 1 { print substr($0, length(t) + 1); exit }')
+  if [ -z "$d" ]; then case $1 in 1'>'*|0'<'*) d=$(op_doc "${1#?}") ;; *) d="sends input or output somewhere else" ;; esac; fi
+  printf '%s' "$d"
+}
+key_doc() {  # shell keyword → what it does
+  case $1 in
+    if) echo "if the command that follows works…" ;; then) echo "…then run this" ;; elif) echo "otherwise, if this works…" ;; else) echo "otherwise run this" ;;
+    fi) echo "end of if" ;; while) echo "repeat for as long as the command that follows works" ;; until) echo "repeat until the command that follows works" ;;
+    for) echo "repeat once for each value in a list" ;; do) echo "start of what is repeated" ;; done) echo "end of the loop" ;;
+    case) echo "choose what to run by comparing a value" ;; 'esac') echo "end of case" ;; select) echo "show a menu and run something for the choice" ;;
+    time) echo "measure how long the command takes" ;; '!') echo "turn the result around: worked becomes failed" ;;
+    '{') echo "start of a group" ;; '}') echo "end of the group" ;; '[[') echo "test a condition" ;;
+  esac
+}
+letters() {  # xzf  dash  manfile → one line per letter
+  local j ch doc
+  for ((j = 0; j < ${#1}; j++)); do
+    ch=${1:j:1}; doc=$(flagdoc "-$ch" "$3")
+    printf "    ${B}%-22s${X} ${F}%s${X}\n" "$2$ch" "${doc:-(not in the man page)}"
   done
+}
+explain_flag() {  # -xzf  manfile
+  local tok=$1 man=$2 doc="" j known=""
+  [ -n "$man" ] && doc=$(flagdoc "${tok%%=*}" "$man")
+  if [ -z "$doc" ] && [ -n "$man" ]; then
+    if [[ $tok =~ ^-[a-zA-Z][^a-zA-Z] ]]; then                         # -T4, -p80,443, -p- → option -T with value 4
+      doc=$(flagdoc "${tok:0:2}" "$man")
+      [ -n "$doc" ] && { part "$B" "$tok" "${D}value ${tok:2} for ${tok:0:2}: ${F}$doc"; return; }
+    elif [[ $tok =~ ^-[a-zA-Z0-9]{2,}$ ]]; then                        # -xzvf → -x -z -v -f
+      for ((j = 1; j < ${#tok}; j++)); do [ -n "$(flagdoc "-${tok:j:1}" "$man")" ] && known=1; done
+      if [ -n "$known" ]; then
+        printf "  ${B}%-24s${X} ${D}%s${X}\n" "$tok" "short options joined together:"
+        letters "${tok#-}" - "$man"; return
+      fi
+    fi
+  fi
+  part "$B" "$tok" "${doc:-${D}option (no man page entry found)}"
 }
 
 # ---------------------------------------------------------------- categories
@@ -680,13 +863,15 @@ extra() {  # name → its extras row
 }
 
 install_cmd() {  # tool → the command that installs it here (empty when unknown)
-  local t=$1 k n pk ex; pk=$(pkg_name "$t"); ex=$(extra "$t")
+  local t k n pk ex; t=$(prog_of "$1"); pk=$(pkg_name "$t"); ex=$(extra "$t")
   if [ -n "$HB" ]; then
     for n in "$t" "$pk" $(printf '%s' "$ex" | cut -d'|' -f5); do
       if fxm "$t" && [ "$n" = "$t" ]; then k=$FX_BK; elif fxm "$t" && [ "$n" = "$pk" ]; then k=$FX_PBK
       else k=$(awk -F'\t' -v t="$n" '$1 == t { print $2; exit }' "$DATA/brew.txt" 2>/dev/null); fi
       case $k in formula) echo "brew install $n"; return ;; cask) echo "brew install --cask $n"; return ;; esac
     done
+    n=$(awk -F'|' -v a="$t" -v b="$pk" '$1 == a || $1 == b { print $2; exit }' "$HOME/Library/Caches/Homebrew/api/formula_aliases.txt" 2>/dev/null)
+    [ -n "$n" ] && { echo "brew install $n"; return; }        # 7zip → sevenzip
   fi
   local inpk inpp
   if fxm "$t"; then inpk=$FX_PDIR inpp=$FX_PP; else
@@ -721,7 +906,7 @@ platform_of() { fxm "$1" && { printf '%s\n' "$FX_PLAT"; return; }; awk -F'\t' -v
 
 download_url() { extra "$1" | cut -d'|' -f4 | sed -n 's/^download: //p' | grep .; }  # tool → its release page, when that is the way to get it
 status_lines() {  # tool → installed / how to install, two short lines
-  local t=$1 ic p
+  local t ic p; t=$(prog_of "$1")
   if installed "$t"; then printf '%s● installed%s\n' "$G" "$X"; return; fi
   ic=$(install_cmd "$t"); p=$(platform_of "$t")
   local pk; pk=$(pkg_name "$t")
@@ -848,7 +1033,7 @@ engine_src() {
   cat <<'PERL_ENGINE'
 # manual's search engine. It gives exactly the rows the awk search gives, in the same order, but reads an index built
 # once per data update, so a key in the search box costs a few milliseconds instead of reading all the data.
-#   perl engine.pl build <ixdir> <tools.tsv> <brew.txt|-> <pkgs.search.tsv|-> <extra.tsv> <examples.tsv> <commands.tsv|-> <cats.txt>
+#   perl engine.pl build <ixdir> <tools.tsv> <brew.txt|-> <pkgs.search.tsv|-> <extra.tsv> <examples.tsv> <commands.tsv|-> <cats.txt> <subs.tsv|->
 #   perl engine.pl search <ixdir> <local.txt> <query>
 #   perl engine.pl facts <ixdir> <pkgs.tsv> <name>   → one line of what the offline data says about a tool, for its page
 #     env: MANUAL_ONLY, MANUAL_OSX, MANUAL_C_{B,F,S,G,D,C,A,R,X}, MANUAL_STOP, MANUAL_GENERIC, MANUAL_SYN, MANUAL_CORE, MANUAL_OFFENSIVE
@@ -868,7 +1053,8 @@ if ($mode eq 'facts') { facts(@ARGV); exit 0 }
 die "usage: engine.pl build|search …\n";
 
 # ------------------------------------------------------------------ the index
-# tab              the search's names in its order (tools, then brew-only): "name TAB plat TAB kind TAB desc"   (+ .off)
+# tab              the search's names in its order (tools, then brew-only):                                      (+ .off)
+#                  "name TAB plat TAB kind TAB desc TAB attack tool TAB the program it is a part of"
 # byname           sorted "name TAB idx", for exact lookups                                                       (+ .off)
 # bylname          sorted "lowercase name TAB idx TAB name", for exact and prefix matches                         (+ .off)
 # ns, ds           in order: "lowercase name TAB idx TAB name", "lowercase desc TAB idx", for substring matches
@@ -887,7 +1073,8 @@ die "usage: engine.pl build|search …\n";
 sub words_of { my ($s) = @_; my %u; $u{$_} = 1 for grep { length } split /[^a-z0-9]+/, ulc($s); return keys %u }
 sub offsets { my ($lines) = @_; my ($s, @o) = (''); for (@$lines) { push @o, length $s; $s .= "$_\n" } return ($s, pack 'N*', @o) }
 sub build {
-  my ($ix, $toolsf, $brewf, $pkgsf, $extraf, $exf, $cmdf, $catsf) = @_;
+  my ($ix, $toolsf, $brewf, $pkgsf, $extraf, $exf, $cmdf, $catsf, $subsf) = @_;
+  my %prog; if ($subsf ne '-') { for my $l (split /\n/, slurp($subsf)) { my @f = split /\t/, $l, -1; $prog{$f[0]} = $f[1] } }
   my $offre = $ENV{MANUAL_OFFENSIVE}; $offre = qr/$offre/;
   my $cats = slurp($catsf); my (%member, %red, %safe);
   for my $l (split /\n/, $cats) { my @c = split /\|/, $l, -1; my @m = split ' ', $c[3]; $member{$_} = 1 for @m;
@@ -911,7 +1098,7 @@ sub build {
   my (@tab, @ns, @ds, %idx);
   for my $i (0 .. $#order) { my $n = $order[$i]; $idx{$n} = $i; my $d = $desc{$n};
     $d = $kind{$n} eq 'cask' ? 'app' : 'homebrew package' if $d eq '' && $kind{$n} ne '';
-    push @tab, "$n\t$plat{$n}\t$kind{$n}\t$desc{$n}\t" . $redish->($n, $d); push @ns, ulc($n) . "\t$i\t$n"; push @ds, ulc($desc{$n}) . "\t$i" }
+    push @tab, "$n\t$plat{$n}\t$kind{$n}\t$desc{$n}\t" . $redish->($n, $d) . "\t" . ($prog{$n} // ''); push @ns, ulc($n) . "\t$i\t$n"; push @ds, ulc($desc{$n}) . "\t$i" }
   my @byname = map { "$_\t$idx{$_}" } sort keys %idx;
   my @bylname = map { $ns[$_] } sort { (split /\t/, $ns[$a])[0] cmp (split /\t/, $ns[$b])[0] or $a <=> $b } 0 .. $#ns;
   my %names = map { $_ => 1 } @order, keys %member, split(' ', $ENV{MANUAL_CORE});
@@ -1061,13 +1248,14 @@ sub search {
 
   # rows, printed exactly as the awk search prints them
   my $out = '';
-  my $row = sub { my ($n, $i) = @_; my ($plat, $kind, $d, $tag, $rd) = ('', '', '', '', undef); $i //= $idx->($n);
-    (undef, $plat, $kind, $d, $rd) = split /\t/, line('tab', $i), -1 if defined $i;
+  my $row = sub { my ($n, $i) = @_; my ($plat, $kind, $d, $tag, $rd, $pg) = ('', '', '', '', undef, ''); $i //= $idx->($n);
+    (undef, $plat, $kind, $d, $rd, $pg) = split /\t/, line('tab', $i), -1 if defined $i;
     if ($d eq '' && $kind eq 'cask') { $d = 'app' } elsif ($d eq '' && $kind ne '') { $d = 'homebrew package' }
     elsif ($d eq '' && $inst{$n}) { $d = $D . 'command on this machine' . $X; $rd = undef }
     $rd = $redish->($n, $d) unless defined $rd;
-    $tag = "  ${D}linux$X" if $osx && $plat eq 'linux' && !$inst{$n};
-    $out .= ($inst{$n} ? "$G●$X" : "$D○$X") . ' ' . ($rd ? "$R⚠$X" : ' ') . " $B" . pad($n, 22) . "$X $F$d$X$tag\tT\t$n\n" };
+    my $on = $inst{$n} || $pg ne '' && $inst{$pg};
+    $tag = "  ${D}linux$X" if $osx && $plat eq 'linux' && !$on;
+    $out .= ($on ? "$G●$X" : "$D○$X") . ' ' . ($rd ? "$R⚠$X" : ' ') . " $B" . pad($n, 22) . "$X $F$d$X$tag\tT\t$n\n" };
   my $prow = sub { my ($n, $d) = @_;
     $out .= ($inst{$n} ? "$G●$X" : "$D○$X") . ' ' . ($redish->($n, $d) ? "$R⚠$X" : ' ') . " $B" . pad($n, 22) . "$X $F$d$X\tT\t$n\n" };
   my $exrow = sub { my @a = split /\t/, $_[0], -1; (my $d = $a[1]) =~ s/[\[\]]//g;
@@ -1182,11 +1370,13 @@ ix_ok() {  # perl is here, and the index is there and was built by this version
 }
 ix_build() {  # (re)build the index from the offline data
   have perl && [ -s "$DATA/tools.tsv" ] && [ -s "$DATA/examples.tsv" ] || return 1
+  [ -e "$DATA/subs.tsv" ] || subs_index
   mkdir -p "$CACHE"; cats > "$CACHE/ix.cats"; extras | awk -F'|' '{ print $1 "\textra\t" $2 }' > "$CACHE/ix.extra"
   engine_env; engine_src > "$ENGINE.tmp" && mv "$ENGINE.tmp" "$ENGINE" &&
   perl "$ENGINE" build "$IX" "$DATA/tools.tsv" "$( [ -s "$DATA/brew.txt" ] && echo "$DATA/brew.txt" || echo -)" \
     "$( [ -s "$DATA/pkgs.search.tsv" ] && echo "$DATA/pkgs.search.tsv" || echo -)" "$CACHE/ix.extra" "$DATA/examples.tsv" \
-    "$( [ -s "$DATA/commands.tsv" ] && echo "$DATA/commands.tsv" || echo -)" "$CACHE/ix.cats" &&
+    "$( [ -s "$DATA/commands.tsv" ] && echo "$DATA/commands.tsv" || echo -)" "$CACHE/ix.cats" \
+    "$( [ -s "$DATA/subs.tsv" ] && echo "$DATA/subs.tsv" || echo -)" &&
   extras > "$IX/extras" && printf '%s\n' "$VERSION" > "$IX/stamp"
 }
 ix_soon() {  # no index yet for this version: build it in the background, once
@@ -1223,9 +1413,10 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
   local brewf=""; [ -n "$HB" ] && [ -s "$DATA/brew.txt" ] && brewf=$DATA/brew.txt   # awk stops at a missing file
   cats > "$CACHE/cats.txt"
   extras | awk -F'|' '{ print $1 "\textra\t" $2 }' > "$CACHE/extra.pkgs.search.tsv"
-  awk -F'\t' -v q="$q" -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" -v STOPW="$M_STOP" -v GENERIC="$M_GENERIC" -v CORE="$M_CORE" -v SYN="$M_SYN" '
+  local subf=""; [ -s "$DATA/subs.tsv" ] && subf=$DATA/subs.tsv
+  q="$q" awk -F'\t' -v B="$B" -v F="$F" -v S="$S" -v G="$G" -v D="$D" -v C="$C" -v A="$A" -v R="$R" -v X="$X" -v osx="$([ "$PLAT" = osx ] && echo 1)" -v only="$ONLY" -v STOPW="$M_STOP" -v GENERIC="$M_GENERIC" -v CORE="$M_CORE" -v SYN="$M_SYN" '
     BEGIN {
-      ql = tolower(q); gsub(/^ +| +$/, "", ql); nq = split(ql, raw, " ")
+      q = ENVIRON["q"]; ql = tolower(q); gsub(/^ +| +$/, "", ql); nq = split(ql, raw, " ")
       split(STOPW, sw, " ")
       for (i in sw) stop[sw[i]] = 1
       for (i = 1; i <= nq; i++) { x = raw[i]; if (x in stop) continue
@@ -1271,6 +1462,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
                                   if (c[1] ~ /^(blue|white)-/) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) safe[cm[i]] = 1 }
                                   if (nq >= 2 && score(c[2] " " c[3], "") >= 100) { m = split(c[4], cm, " "); for (i = 1; i <= m; i++) boost[cm[i]] = 80 }
                                   next }
+    FILENAME ~ /subs\.tsv$/     { prog[$1] = $2; next }
     FILENAME ~ /local\.txt$/    { inst[$1] = 1; add($1); next }
     FILENAME ~ /tools\.tsv$/    { add($1); desc[$1] = $3; plat[$1] = $2
                                   if (nw > 0 && nq >= 2) { s = score($3, $1); if (s > 0 && (s >= need || ($1 in boost) && s >= 100)) keep("T\t" $1, s + 20 + bonus($1)) }
@@ -1300,13 +1492,14 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
       keep("E\t" $0, sc); next
     }
     function add(n) { if (!(n in seen)) { seen[n] = 1; order[++N] = n } }
+    function on(n) { return (n in inst) || (n in prog) && (prog[n] in inst) }   # git-commit is here when git is
     function row(n,   d, st, tag) {
       d = desc[n]; tag = ""
       if (d == "" && kind[n] == "cask") d = "app"
       else if (d == "" && kind[n] != "") d = "homebrew package"
       else if (d == "" && (n in inst)) d = D "command on this machine" X
-      if (osx && plat[n] == "linux" && !(n in inst)) tag = "  " D "linux" X
-      st = (n in inst) ? G "●" X : D "○" X
+      if (osx && plat[n] == "linux" && !on(n)) tag = "  " D "linux" X
+      st = on(n) ? G "●" X : D "○" X
       printf "%s %s %s%-22s%s %s%s%s%s\tT\t%s\n", st, (redish(n, d) ? R "⚠" X : " "), B, n, X, F, d, X, tag, n
     }
     function prow(n, d,   st) {  # a package not otherwise on this machine
@@ -1358,7 +1551,7 @@ search() {  # query → rows for the search box: display TAB kind TAB data…
         else if (z[1] == "P" && !(z[2] in shown)) { prow(z[2], z[3]); shown[z[2]] = 1 }
       }
       for (i = 1; i <= a3 && i <= 60; i++) row(r3[i])
-    }' "$CACHE/cats.txt" "$CACHE/local.txt" "$DATA/tools.tsv" ${brewf:+"$brewf"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$CACHE/extra.pkgs.search.tsv" "$DATA/examples.tsv" 2>/dev/null
+    }' "$CACHE/cats.txt" "$CACHE/local.txt" ${subf:+"$subf"} "$DATA/tools.tsv" ${brewf:+"$brewf"} ${cmdf:+"$cmdf"} ${pkgf:+"$pkgf"} "$CACHE/extra.pkgs.search.tsv" "$DATA/examples.tsv" 2>/dev/null
 }
 
 cat_tools() {  # category key → its rows (only tools this system knows)
@@ -1386,7 +1579,7 @@ preview() {  # kind data… → right-hand pane
        is_red "$2" && { warn_line "$2"; echo; }
        installed "$2" || { status_lines "$2"; echo; }
        printf '%s── what each part means%s\n\n' "$D" "$X"
-       explain "$3" ;;
+       explain_tldr "$3" ;;
     G) local line; line=$(cats | awk -F'|' -v k="$2" '$1 == k')
        printf '%s%s%s%s\n%s%s%s\n\n' "$BO" "$B" "$(printf '%s' "$line" | cut -d'|' -f2)" "$X" "$F" "$(printf '%s' "$line" | cut -d'|' -f3)" "$X"
        case $2 in red-*) printf '%s%s%s\n\n' "$R" "$WARN" "$X" ;; esac
@@ -1396,6 +1589,7 @@ preview() {  # kind data… → right-hand pane
     M) local f; f=$(mantext "$2") && sed -n '1,80p' "$f" ;;
     C) printf '%smore examples from cheat.sh (online)%s\n' "$F" "$X" ;;
     I) printf '%sinstall %s%s\n\n  %s%s%s\n\n%senter runs it · ctrl-y copies it%s\n' "$B" "$3" "$X" "$BO$B" "$2" "$X" "$D" "$X" ;;
+    H) printf '%swhat %s --help says on this machine.%s\n%sexamples come from tldr and can be older than your version: when one fails, look here%s\n' "$F" "$2" "$X" "$D" "$X" ;;
     W) printf '%sopen %s in your browser%s\n' "$F" "$2" "$X" ;;
   esac
 }
@@ -1403,7 +1597,7 @@ preview() {  # kind data… → right-hand pane
 copy() {  # kind data… → copy, print one line for the footer
   local v=""
   case $1 in
-    E) v=$(printf '%s' "$3" | sed -E 's/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g; s/\{\{([^}]*)\}\}/\1/g') ;;
+    E) v=$(tldr2raw "$3") ;;
     T) if installed "$2"; then printf '%s is installed — enter shows its examples' "$2"; return; fi
        v=$(install_cmd "$2"); [ -z "$v" ] && { printf 'no install command known for %s' "$2"; return; } ;;
     I|W) v=$2 ;;
@@ -1416,12 +1610,12 @@ copy() {  # kind data… → copy, print one line for the footer
 # ---------------------------------------------------------------- saved commands and history
 save() {  # kind tool command → ★ in saved.tsv; prints one line for the footer
   local k=$1 t=$2 c=$3 d
-  case $k in E) ;; X) c=$t; t=${c%% *} ;; *) printf 'pick a command to save (an example, or a line to explain)'; return ;; esac
+  case $k in E) ;; X) c=$(raw2tldr "$t"); t=${c%% *} ;; *) printf 'pick a command to save (an example, or a line to explain)'; return ;; esac
   [ -z "$c" ] && { printf 'nothing to save here'; return; }
-  if [ -s "$DATA/saved.tsv" ] && awk -F'\t' -v c="$c" '$3 == c { f = 1 } END { exit !f }' "$DATA/saved.tsv"; then
+  if [ -s "$DATA/saved.tsv" ] && c="$c" awk -F'\t' '$3 == ENVIRON["c"] { f = 1 } END { exit !f }' "$DATA/saved.tsv"; then
     printf '★ already saved   manual saved shows them'; return
   fi
-  d=$(awk -F'\t' -v t="$t" -v c="$c" '$1 == t && $3 == c { print $2; exit }' "$DATA/examples.tsv")
+  d=$(t="$t" c="$c" awk -F'\t' '$1 == ENVIRON["t"] && $3 == ENVIRON["c"] { print $2; exit }' "$DATA/examples.tsv")
   printf '%s\t%s\t%s\n' "$t" "${d:-$t}" "$c" >> "$DATA/saved.tsv"
   printf '★ saved   manual saved shows it'
 }
@@ -1429,25 +1623,26 @@ unsave() {  # command → removed from saved, else from history
   local f
   for f in saved.tsv history.tsv; do
     [ -s "$DATA/$f" ] || continue
-    if awk -F'\t' -v c="$1" '$3 == c { f = 1 } END { exit !f }' "$DATA/$f"; then
-      awk -F'\t' -v c="$1" '$3 != c' "$DATA/$f" > "$DATA/$f.tmp" && mv "$DATA/$f.tmp" "$DATA/$f"; return
+    if c="$1" awk -F'\t' '$3 == ENVIRON["c"] { f = 1 } END { exit !f }' "$DATA/$f"; then
+      c="$1" awk -F'\t' '$3 != ENVIRON["c"]' "$DATA/$f" > "$DATA/$f.tmp" && mv "$DATA/$f.tmp" "$DATA/$f"; return
     fi
   done
 }
 saved_rows() {  # ★ saved first, then ↺ the commands used lately (newest first, each once)
   [ -s "$DATA/saved.tsv" ] && awk -F'\t' -v A="$A" -v F="$F" -v X="$X" '
-    { printf "%s★%s %s%s%s\n  %s\tE\t%s\t%s\0", A, X, F, $2, X, $3, $1, $3 }' "$DATA/saved.tsv"
+    { s = $3; gsub(/\\\{\\\{/, "{{", s); gsub(/\\\}\\\}/, "}}", s); printf "%s★%s %s%s%s\n  %s\tE\t%s\t%s\0", A, X, F, $2, X, s, $1, $3 }' "$DATA/saved.tsv"
   [ -s "$DATA/history.tsv" ] && awk -F'\t' '{ l[NR] = $0 } END { for (i = NR; i >= 1; i--) print l[i] }' "$DATA/history.tsv" |
     awk -F'\t' -v S="$DATA/saved.tsv" -v D="$D" -v X="$X" '
       BEGIN { while ((getline l < S) > 0) { split(l, a, "\t"); sv[a[3]] = 1 } }
       !($3 in seen) && !($3 in sv) { seen[$3] = 1; if (++n > 200) exit
-        printf "%s↺%s %s\tE\t%s\t%s\0", D, X, $3, $2, $3 }'
+        s = $3; gsub(/\\\{\\\{/, "{{", s); gsub(/\\\}\\\}/, "}}", s)
+        printf "%s↺%s %s\tE\t%s\t%s\0", D, X, s, $2, $3 }'
   return 0
 }
 saved_page() {
   ensure
   if [ ! -t 1 ]; then
-    [ -s "$DATA/saved.tsv" ] && awk -F'\t' '{ print $3 "\t# " $2 }' "$DATA/saved.tsv"
+    [ -s "$DATA/saved.tsv" ] && awk -F'\t' '{ s = $3; gsub(/\\\{\\\{/, "{{", s); gsub(/\\\}\\\}/, "}}", s); print s "\t# " $2 }' "$DATA/saved.tsv"
     return 0
   fi
   pick_fzf
@@ -1564,27 +1759,45 @@ clip() {
 }
 
 use() {  # tldr command [tool] → ask for each value → copy → optionally run
-  local tool=${2:-${1%% *}} cmd; cmd=$(printf '%s' "$1" | sed -E 's/\{\{\[([^]|]*)\|[^]]*\]\}\}/\1/g')
-  local re='\{\{([^}]*)\}\}' ph val shown
+  local tool=${2:-${1%% *}} cmd out="" pre whole ph val full p miss="" first st
+  cmd=$(printf '%s' "$1" | sed -E "$KEEP")
   printf '\n'
-  if [[ $cmd =~ $re ]]; then
+  if [[ $cmd =~ $VAL_RE ]]; then
     printf '  %sfill in the blue parts · Tab completes file names · Enter keeps the example%s\n\n' "$D" "$X"
   fi
-  while [[ $cmd =~ $re ]]; do
-    ph=${BASH_REMATCH[1]}
-    shown=${cmd/"{{$ph}}"/"${A}${U}${ph}${NU}${B}"}
-    printf '  %s%s%s\n' "$B" "$(printf '%s' "$shown" | sed -E "s/\{\{([^}]*)\}\}/${S}\1${B}/g")" "$X"
-    case $ph in *'|'*) printf '  %s%s%s %s(Enter = %s)%s › ' "$S" "$ph" "$X" "$D" "${ph%%|*}" "$X" ;; *) printf '  %s%s%s › ' "$S" "$ph" "$X" ;; esac
-    IFS= read -e -r val </dev/tty || return 1
-    [ -z "$val" ] && val=${ph%%|*}          # Enter keeps the example; for a|b|c that is the first choice
-    cmd=${cmd/"{{$ph}}"/$val}
+  while [[ $cmd =~ $VAL_RE ]]; do
+    whole=${BASH_REMATCH[0]} ph=${BASH_REMATCH[1]}
+    pre=${cmd%%"$whole"*}; cmd=${cmd#*"$whole"}
+    printf '  %s%s%s\n' "$B" "$(printf '%s' "$out$pre$A$U$ph$NU$B$cmd" | sed -E "s/$VAL_RE/${S}\1${B}/g; $BACK")" "$X"
+    val=$ph                                                    # a|b|c is a choice; echo x | y is an example with a pipe
+    case $ph in *' | '*) ;; *'|'*) val=${ph%%|*} ;; esac
+    if [ "$val" != "$ph" ]; then printf '  %s%s%s %s(Enter = %s)%s › ' "$S" "$ph" "$X" "$D" "$val" "$X"; else printf '  %s%s%s › ' "$S" "$ph" "$X"; fi
+    IFS= read -e -r full </dev/tty || return 1
+    if [ -n "$full" ]; then
+      val=$full; p=${val/#\~\//$HOME/}
+      case $pre in *[\"\']) ;; *) case $p in *[\"\'\\]*) ;; *' '*) [ -e "$p" ] && val="'$p'" ;; esac ;; esac       # a real file with a space in its name
+    fi
+    out=$out$pre$(printf '%s' "$val" | sed -E "s/\{\{/$LB/g; s/\}\}/$RB/g")       # braces you type are real ones
     printf '\n'
   done
+  cmd=$(printf '%s' "$out$cmd" | sed -E "$BACK")
   printf '  %s%s%s\n\n' "$BO$B" "$cmd" "$X"
   explain "$cmd"
   printf '\n'
   printf '%s' "$cmd" | clip && printf '  %scopied — paste it anywhere with Cmd+V / Ctrl+Shift+V%s\n' "$G" "$X"
-  printf '%s\t%s\t%s\n' "$(date +%s)" "$tool" "$cmd" >> "$DATA/history.tsv"
+  printf '%s\t%s\t%s\n' "$(date +%s)" "$tool" "$(raw2tldr "$cmd")" >> "$DATA/history.tsv"
+  # a program that is not here cannot run: say so, with the way to get it, instead of failing with 127
+  first=1
+  while IFS= read -r p; do
+    if ! runnable "$p"; then miss=$p; break; fi
+    case $p in sudo|doas|env|nohup|command|exec) ;; *) first="" ;; esac
+  done < <(programs "$cmd")
+  if [ -n "$miss" ]; then
+    printf '  %s○ %s is not installed%s\n' "$A" "$miss" "$X"
+    if p=$(install_cmd "$miss") && [ -n "$p" ]; then printf '  %sinstall:%s %s%s%s\n' "$F" "$X" "$B" "$p" "$X"
+    elif p=$(download_url "$miss") || { p=$(site_of "$miss") && [ -n "$p" ]; }; then printf '  %sget it from%s %s%s%s\n' "$F" "$X" "$S" "$p" "$X"; fi
+    [ -n "$first" ] && { printf '  %sthen run the command: it is copied, and in  manual saved%s\n' "$D" "$X"; return 0; }
+  fi
   local a ok='y|Y|yes' dz; dz=$(danger "$cmd")
   if is_red "$tool"; then
     printf '  %s%s%s\n' "$R" "$WARN" "$X"
@@ -1594,14 +1807,22 @@ use() {  # tldr command [tool] → ask for each value → copy → optionally ru
     printf '  %srun it now? [y/N]%s ' "$A" "$X"
   fi
   IFS= read -r a </dev/tty
-  eval "case \$a in $ok) a=run ;; esac"
+  eval "case \$a in $ok) a=run ;; *) a='' ;; esac"
   if [ "$a" = run ] && [ "${dz%%$'\t'*}" = skull ]; then
     printf '  %s%s💀 this one cannot be undone.%s %stype "i am sure" to run it anyway:%s ' "$R" "$BO" "$X" "$A" "$X"
     IFS= read -r a </dev/tty; [ "$a" = "i am sure" ] && a=run || a=""
   fi
-  case $a in
-    run) printf '\n'; "${SHELL:-/bin/sh}" -c "$cmd"; printf '\n  %sexit %s%s\n' "$D" "$?" "$X" ;;
+  [ "$a" = run ] || return 0
+  printf '\n'; "${SHELL:-/bin/sh}" -c "$cmd"; st=$?
+  printf '\n  %sexit %s%s\n' "$D" "$st" "$X"
+  case $st in 0|1[34]?) ;; *)
+    printf '  %sexamples come from tldr and can be older than your version. what yours accepts:%s  %s%s --help%s\n' "$D" "$X" "$B" "$(typed "$tool")" "$X" ;;
   esac
+}
+site_of() {  # tool → its website
+  local h f; h=$(homepage_of "$1")
+  [ -z "$h" ] && f=$(page_file "$1") && h=$(sed -n 's/^> More information: <\(.*\)>\.$/\1/p' "$f")
+  printf '%s' "$h"
 }
 
 # every fzf runs with ESCDELAY=25 unless it is set: after Esc, fzf waits that long for the rest of a key's sequence
@@ -1611,6 +1832,7 @@ FZF_LOOK=(--ansi --layout=reverse --height=100% --info=inline-right --no-scrollb
   "${FZF_COLORS[@]}"
   --delimiter=$'\t' --with-nth=1)
 
+PAGE=$CACHE/page.$$                     # this window's own files: two windows must not mix their pages
 FOOT_HOME='enter open  ctrl-y copy  ctrl-s save  esc quit'
 FOOT_PAGE='enter use  ctrl-y copy  ctrl-s save  esc back'
 foot() {  # a newer version, if any, goes on a second footer line
@@ -1634,14 +1856,17 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
     examples_of "$t" | ex_rows | while IFS= read -r e && IFS= read -r c && IFS= read -r cc; do
       printf '%s\n  %s\tE\t%s\t%s\0' "$e" "$cc" "$t" "$c"
     done
-  } > "$CACHE/page.rows"
+  } > "$PAGE.rows"
+  local ty=""; installed "$t" && ty=$(typed "$t")
+  case $ty in halt|reboot|shutdown|poweroff|init) ty="" ;; esac
   tail_rows() {   # the man page row (it may have to be fetched), cheat.sh, the website
     mantext "$cmd" >/dev/null && printf '%s≡ every option, a–z%s  %s(man %s)%s\tM\t%s\0' "$C" "$X" "$D" "$cmd" "$X" "$cmd"
+    [ -n "$ty" ] && printf '%s≡ help of your version%s  %s(%s --help)%s\tH\t%s\0' "$C" "$X" "$D" "$ty" "$X" "$ty"
     printf '%s+ more examples%s  %s(cheat.sh)%s\tC\t%s\0' "$C" "$X" "$D" "$X" "$t"
     [ -n "$h" ] && printf '%s↗ website%s  %s%s%s\tW\t%s\0' "$C" "$X" "$S" "$h" "$X" "$h"
   }
   # the page opens now; the last rows (a man page may have to come from the internet) follow when they are known
-  local tl=$CACHE/page.tail tp; rm -f "$tl"
+  local tl=$PAGE.tail tp; rm -f "$tl"
   ( tail_rows > "$tl.tmp" 2>/dev/null; mv -f "$tl.tmp" "$tl" ) & tp=$!
   while true; do
     sel=$(ESCDELAY=${ESCDELAY:-25} "$FZF" "${FZF_LOOK[@]}" --read0 --gap --highlight-line --header="$hdr" --header-first \
@@ -1650,11 +1875,13 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="ctrl-s:transform-footer('$SELF' __save {2} {3} {4})" \
             --bind="focus:change-footer($FOOT_PAGE)" \
             --preview="'$SELF' __preview {2} {3} {4}" --preview-window='down,45%,wrap' \
-            < <(cat "$CACHE/page.rows"; n=0; while [ ! -e "$tl" ] && [ $n -lt 2000 ]; do sleep 0.02; n=$((n + 1)); done; cat "$tl" 2>/dev/null)) || return 0
+            < <(cat "$PAGE.rows"; n=0; while [ ! -e "$tl" ] && [ $n -lt 2000 ]; do sleep 0.02; n=$((n + 1)); done; cat "$tl" 2>/dev/null)) || return 0
     local k v w; k=$(printf '%s' "$sel" | tail -1 | cut -f2); v=$(printf '%s' "$sel" | tail -1 | cut -f3); w=$(printf '%s' "$sel" | tail -1 | cut -f4)
     case $k in
       E) clear; use "$w" "$v"; exit 0 ;;
       M) less -R -i "$(mantext "$v")" ;;
+      H) # shellcheck disable=SC2086  # "git commit" is two words
+         $v --help </dev/null 2>&1 | less -R -i ;;
       C) local f; if f=$(fetch "$v.cheat" "https://cheat.sh/$v?T") && ! grep -qiE '^unknown topic' "$f"; then
            awk -v F="$F" -v B="$B" -v S="$S" -v X="$X" '
              /^#\[/ { s = ($0 ~ /^#\[tldr/); if (!s) print "\n" S "── " substr($0, 3, length($0) - 3) X; next }
@@ -1662,9 +1889,15 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
              /^#/ { print F $0 X; next } { print B $0 X }' "$f" | less -R -i
          else printf '  %scheat.sh has nothing for %s%s\n' "$F" "$v" "$X"; sleep 1; fi ;;
       I) clear; printf '\n  %s%s%s\n\n' "$BO$B" "$v" "$X"
+         v=${v%%  #*}; local in=${v#sudo }; in=${in%% *}
+         if ! have "$in"; then
+           printf '  %sthis needs %s, which is not on this machine%s\n\n  %spress enter%s ' "$A" "$in" "$X" "$D" "$X"; read -r _ </dev/tty; continue
+         fi
          printf '  %sinstall now? [y/N]%s ' "$A" "$X"; local yn; IFS= read -r yn </dev/tty
          case $yn in
-           y|Y|yes) echo; $v; printf '\n  %spress enter%s ' "$D" "$X"; read -r _ </dev/tty
+           y|Y|yes) echo
+                    # shellcheck disable=SC2086  # the install command is several words
+                    $v; printf '\n  %spress enter%s ' "$D" "$X"; read -r _ </dev/tty
                     locals force; tool_page "$t"; return ;;
          esac ;;
       W) if have open; then open "$v"; elif have xdg-open; then xdg-open "$v" >/dev/null 2>&1; fi ;;
@@ -1676,14 +1909,14 @@ tool_page() {  # interactive page for one tool; returns when the user presses Es
 cat_page() {  # one category: its tools, enter opens a tool
   local key=$1 label sel
   label=$(cats | awk -F'|' -v k="$key" '$1 == k { print $2 }')
-  cat_tools "$key" > "$CACHE/cat.rows"
+  cat_tools "$key" > "$PAGE.cat"
   while true; do
     sel=$(ESCDELAY=${ESCDELAY:-25} "$FZF" "${FZF_LOOK[@]}" --input-label=" $label " --list-label=' ● installed   ○ not installed ' \
             --preview-label=' details ' --ghost='filter…' --footer="$FOOT_HOME" \
             --bind="ctrl-y:transform-footer('$SELF' __copy {2} {3} {4})" --bind="focus:change-footer($FOOT_HOME)" \
-            --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,50%,wrap,<56(down,45%,wrap)' < "$CACHE/cat.rows") || return 0
+            --preview="'$SELF' __preview {2} {3} {4}" --preview-window='right,50%,wrap,<56(down,45%,wrap)' < "$PAGE.cat") || return 0
     tool_page "$(printf '%s' "$sel" | cut -f3)"
-    cat_tools "$key" > "$CACHE/cat.rows"
+    cat_tools "$key" > "$PAGE.cat"
   done
 }
 
@@ -1824,7 +2057,20 @@ doctor() {  # every part manual needs, each with its fix
   printf '\n'
 }
 
+known() {  # is there anything about this tool on this computer? (no internet: it must answer at once)
+  page_file "$1" >/dev/null || pkginfo "$1" >/dev/null || installed "$1" || awk -F'\t' -v t="$1" '$1 == t { f = 1; exit } END { exit !f }' "$DATA/brew.txt" 2>/dev/null
+}
+open_tool() {  # words → the page of that tool, or the search box when there is no such tool
+  ensure; local t=$* lt; t=${t// /-}
+  lt=$(printf '%s' "$t" | tr 'A-Z' 'a-z')     # TAR → tar, when only the lowercase one is known
+  [ "$lt" != "$t" ] && { ! page_file "$t" >/dev/null || [ "$PLAT" = osx ] || ! have "$t"; } && ! pkg_direct "$t" >/dev/null && known "$lt" && t=$lt
+  if [ ! -t 1 ]; then print_page "$t"; return; fi
+  if ! known "$t"; then home "$*"; return; fi
+  pick_fzf; locals; foot; tool_page "$t"
+}
+
 # ---------------------------------------------------------------- main
+trap 'rm -f "$PAGE".*' EXIT
 case $1 in
   __search)  shift; search "$*" ;;
   __preview) shift; preview "$@" ;;
@@ -1841,13 +2087,10 @@ case $1 in
   doctor)    doctor ;;
   explain|-e) shift; ensure; [ $# -gt 0 ] || die "usage: manual explain <command>"; printf '\n'; explain "$*"; printf '\n' ;;
   how|-q)    shift; home "$*" ;;
-  tool|-t)   shift; [ $# -gt 0 ] || die "usage: manual tool <name>"; ensure; t=$*; t=${t// /-}
-             if [ -t 1 ]; then pick_fzf; locals; foot; tool_page "$t"; else print_page "$t"; fi ;;
+  tool|-t)   shift; [ $# -gt 0 ] || die "usage: manual tool <name>"; open_tool "$@" ;;
   -h|--help|help) help ;;
   -v|--version) v=$(latest) && echo "manual $VERSION  ($v is out — update: $(update_cmd))" || echo "manual $VERSION" ;;
   "")        home ;;
-  *)         ensure; t=$*; t=${t// /-}
-             lt=$(printf '%s' "$t" | tr 'A-Z' 'a-z')     # TAR → tar, when only the lowercase one is known
-             [ "$lt" != "$t" ] && [ -z "$(about "$t")" ] && [ -n "$(about "$lt")" ] && t=$lt
-             if [ -t 1 ]; then pick_fzf; locals; foot; tool_page "$t"; else print_page "$t"; fi ;;
+  -*)        die "unknown option $1 — see: manual --help" ;;
+  *)         open_tool "$@" ;;
 esac

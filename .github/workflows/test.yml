@@ -67,7 +67,38 @@ jobs:
           ./manual explain 'rm -rf /' | grep -q "DANGER"
           ./manual explain 'dd if=x.iso of=/dev/sdb' | grep -q "DANGER"
           ./manual explain 'git reset --hard' | grep -q "careful"
-          ! ./manual explain 'ls -la' | grep -qE "DANGER|careful"
+          if ./manual explain 'ls -la' | grep -qE "DANGER|careful"; then echo "::error::line should have failed"; exit 1; fi
+          if ./manual explain 'rm my-file' | grep -qE "DANGER|careful"; then echo "::error::line should have failed"; exit 1; fi
+      - name: explain reads a line as the shell does
+        run: |
+          has() { ./manual explain "$1" 2>&1 | grep -qF -- "$2" || { echo "::error::explain '$1' lacks '$2'"; exit 1; }; }
+          has 'git commit -m "hello world"' '"hello world"'
+          has 'cat a;rm b' 'then: run the next'
+          has 'curl x|bash' 'pipe:'
+          has 'FOO=1 make test' 'sets FOO'
+          has '/bin/ls -l' 'List directory'
+          has "docker inspect -f '{{.Id}}' x" "'{{.Id}}'"
+          has 'wacli contacts alias set x y' 'subcommand: Set a custom alias'
+          has 'sudo -u bob ls' 'the value of that option'
+          has 'find . -exec rm {} \;' 'end of the command'
+      - name: parts of a program, braces and unknown names
+        run: |
+          ./manual tool git commit | grep -q "● installed"
+          ./manual __copy E docker "docker inspect {{[-f|--format]}} '\{\{.Id\}\}' {{container}}" | grep -qF "docker inspect -f '{{.Id}}' container"
+          if ./manual --nope 2>/dev/null; then echo "::error::line should have failed"; exit 1; fi
+          if ./manual tool zzzz-none 2>/dev/null; then echo "::error::line should have failed"; exit 1; fi
+      - name: a missing program is not run
+        run: |
+          sed '/^# -* main$/,$d' manual > "$RUNNER_TEMP/lib.sh"
+          printf '%s\n' 'programs "sudo -u bob nosuch9 x | tee y; A=1 ls"' >> "$RUNNER_TEMP/lib.sh"
+          test "$(bash "$RUNNER_TEMP/lib.sh" | tr '\n' ' ')" = "sudo nosuch9 tee ls "
+      - name: saved commands with a backslash
+        run: |
+          c='find . -name x -exec echo {} \;'
+          ./manual __save X "$c" | grep -q "saved shows it"
+          ./manual __save X "$c" | grep -q "already saved"
+          ./manual __unsave "$c"
+          if ./manual saved | grep -qF "$c"; then echo "::error::line should have failed"; exit 1; fi
       - name: last command
         run: |
           printf 'ls\ngrep -rn TODO src\nmanual last\n' > "$RUNNER_TEMP/h"
