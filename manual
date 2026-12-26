@@ -356,20 +356,23 @@ page_file() {  # tool → its tldr page
 
 NET_FLAG=$CACHE/net/.offline
 net_down() { [ -e "$NET_FLAG" ] && [ -z "$(find "$NET_FLAG" -mmin +2 2>/dev/null)" ]; }   # failed < 2 min ago
+site() { local h=${1#*://}; printf '%s' "$CACHE/net/.down-${h%%/*}"; }   # url → the mark that its site does not answer
+site_down() { local m; m=$(site "$1"); [ -e "$m" ] && [ -z "$(find "$m" -mmin +10 2>/dev/null)" ]; }   # hung < 10 min ago
 fetch() {  # key url → cached file (7 days). a real "not found" from the server is remembered;
            # a network failure is not, so going offline once never hides anything later.
   case $1 in *[!A-Za-z0-9._+@-]*|.*) return 1 ;; esac       # no tool has such a name: nothing to look up
   local f=$CACHE/net/$1 rc
   if [ ! -e "$f" ] || [ -n "$(find "$f" -mtime +7 2>/dev/null)" ]; then
-    net_down && return 1
+    { net_down || site_down "$2"; } && { [ -s "$f" ] && printf '%s\n' "$f"; return; }      # an old copy is better than none
     local ec
-    rc=$(curl -sSL --connect-timeout 5 --max-time 15 -A curl/8 -w '%{http_code}' "$2" -o "$f.tmp" 2>/dev/null); ec=$?
+    rc=$(curl -sSL --connect-timeout 4 --max-time 8 -A curl/8 -w '%{http_code}' "$2" -o "$f.tmp" 2>/dev/null); ec=$?
     case $rc in
       2??) mv "$f.tmp" "$f"; rm -f "$NET_FLAG" ;;
       [345]??) rm -f "$f.tmp"; : > "$f"; rm -f "$NET_FLAG" ;;   # server answered: not there
       *)   rm -f "$f.tmp"                                        # no answer: try again next time
-           case $ec in 5|6|7) : > "$NET_FLAG" ;; esac           # can't resolve / connect = offline
-           return 1 ;;
+           case $ec in 5|6|7) : > "$NET_FLAG" ;;                # can't resolve / connect = offline
+             28) : > "$(site "$2")" ;; esac                     # this site hangs: leave it alone for a while
+           [ -s "$f" ] && printf '%s\n' "$f"; return ;;
     esac
   fi
   [ -s "$f" ] && printf '%s\n' "$f"
@@ -412,10 +415,11 @@ mantext() {  # command → plain-text man page path: local, else online (arch li
   elif [ ! -e "$f.miss" ] || [ -n "$(find "$f.miss" -mtime +7 2>/dev/null)" ]; then
     local o; o=$(fetch "$1.arch" "https://man.archlinux.org/man/$1.txt") && cp "$o" "$f"
     if [ ! -s "$f" ]; then
-      local e; net_down || e=$(curl -sS -o /dev/null -w '%{url_effective}' -L --connect-timeout 5 --max-time 15 "https://manpages.debian.org/$1.1" 2>/dev/null)
+      local e="" deb=https://manpages.debian.org
+      net_down || site_down "$deb" || e=$(curl -sS -o /dev/null -w '%{url_effective}' -L --connect-timeout 4 --max-time 8 "$deb/$1.1" 2>/dev/null) || : > "$(site "$deb")"
       case $e in *.html) o=$(fetch "$1.deb" "${e%.html}.gz") && render_roff "$o" | plain > "$f" ;; esac
     fi
-    [ -s "$f" ] && rm -f "$f.miss" || { rm -f "$f"; net_down || : > "$f.miss"; }
+    [ -s "$f" ] && rm -f "$f.miss" || { rm -f "$f"; net_down || site_down https://manpages.debian.org || site_down https://man.archlinux.org || : > "$f.miss"; }
   fi
   [ -s "$f" ] && echo "$f"
 }

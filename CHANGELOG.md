@@ -11,6 +11,7 @@
 - No more false warnings for names with a dash (`rm my-file`)
 - Install never runs a command for another system (apt on a Mac); Homebrew aliases are known (7zip → sevenzip)
 - An unknown name opens the search box, an unknown option says so, and man pages are read again after a week
+- When a website manual reads from hangs (cheat.sh, for one), pages no longer wait for it each time: it is left alone for 10 minutes
 - Two windows open at once no longer mix their pages
 
 ## 1.8.0
